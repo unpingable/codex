@@ -2,6 +2,7 @@ use anyhow::Context;
 use anyhow::Result;
 use codex_exec_server::CopyOptions;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_exec_server::CreateFileIfAbsentOutcome;
 #[cfg(unix)]
 use codex_exec_server::ExecServerRuntimePaths;
 #[cfg(unix)]
@@ -212,6 +213,57 @@ async fn file_system_write_file_writes_bytes(
         .await
         .with_context(|| format!("mode={implementation}, sandboxed={sandboxed}"))?;
     assert_eq!(std::fs::read(file_path)?, b"after");
+
+    Ok(())
+}
+
+#[test_case(FileSystemImplementation::Local, true, false ; "local_follow")]
+#[test_case(FileSystemImplementation::Local, false, false ; "local_no_follow")]
+#[test_case(FileSystemImplementation::Remote, true, false ; "remote_follow")]
+#[test_case(FileSystemImplementation::Remote, false, false ; "remote_no_follow")]
+#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Local, false, true ; "local_sandboxed_no_follow"))]
+#[cfg_attr(any(target_os = "linux", windows), test_case(FileSystemImplementation::Remote, false, true ; "remote_sandboxed_no_follow"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_system_create_file_if_absent_preserves_existing_target(
+    implementation: FileSystemImplementation,
+    follow_symlinks: bool,
+    sandboxed: bool,
+) -> Result<()> {
+    let context = create_file_system_context(implementation).await?;
+    let file_system = context.file_system;
+    let tmp = TempDir::new()?;
+    let root = tmp.path().canonicalize()?;
+    let file_path = root.join("note.txt");
+    let path = PathUri::from_host_native_path(&file_path)?;
+    let sandbox = sandboxed.then(|| workspace_write_sandbox(root));
+
+    let first = file_system
+        .create_file_if_absent(
+            &path,
+            b"first".to_vec(),
+            WriteFileOptions { follow_symlinks },
+            sandbox.as_ref(),
+        )
+        .await;
+    #[cfg(windows)]
+    if is_unsupported_restricted_token_host(&first) {
+        return Ok(());
+    }
+    assert_eq!(first?, CreateFileIfAbsentOutcome::Applied);
+    assert_eq!(std::fs::read(&file_path)?, b"first");
+
+    assert_eq!(
+        file_system
+            .create_file_if_absent(
+                &path,
+                b"second".to_vec(),
+                WriteFileOptions { follow_symlinks },
+                sandbox.as_ref(),
+            )
+            .await?,
+        CreateFileIfAbsentOutcome::ExpectedStateMismatch,
+    );
+    assert_eq!(std::fs::read(file_path)?, b"first");
 
     Ok(())
 }

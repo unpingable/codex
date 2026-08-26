@@ -16,6 +16,7 @@ use crate::protocol::FS_CANONICALIZE_METHOD;
 use crate::protocol::FS_CLOSE_METHOD;
 use crate::protocol::FS_COPY_METHOD;
 use crate::protocol::FS_CREATE_DIRECTORY_METHOD;
+use crate::protocol::FS_CREATE_FILE_IF_ABSENT_METHOD;
 use crate::protocol::FS_GET_METADATA_METHOD;
 use crate::protocol::FS_OPEN_METHOD;
 use crate::protocol::FS_READ_BLOCK_METHOD;
@@ -28,6 +29,7 @@ use crate::protocol::FsCanonicalizeParams;
 use crate::protocol::FsCloseParams;
 use crate::protocol::FsCopyParams;
 use crate::protocol::FsCreateDirectoryParams;
+use crate::protocol::FsCreateFileIfAbsentParams;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsOpenParams;
 use crate::protocol::FsReadBlockParams;
@@ -144,6 +146,12 @@ pub(crate) fn build_router() -> RpcRouter<ExecServerHandler> {
         FS_WRITE_FILE_METHOD,
         |handler: Arc<ExecServerHandler>, params: FsWriteFileParams| async move {
             handler.fs_write_file(params).await
+        },
+    );
+    router.request(
+        FS_CREATE_FILE_IF_ABSENT_METHOD,
+        |handler: Arc<ExecServerHandler>, params: FsCreateFileIfAbsentParams| async move {
+            handler.fs_create_file_if_absent(params).await
         },
     );
     router.request(

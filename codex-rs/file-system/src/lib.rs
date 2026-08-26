@@ -70,6 +70,18 @@ impl Default for WriteFileOptions {
     }
 }
 
+/// Outcome of atomically acquiring an absent pathname and creating its file.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CreateFileIfAbsentOutcome {
+    /// The backend acquired the pathname and wrote the requested contents.
+    Applied,
+    /// The pathname was not absent at the backend's atomic creation boundary.
+    ExpectedStateMismatch,
+    /// The backend cannot provide atomic exact-absence creation.
+    Unsupported,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GetMetadataOptions {
     pub follow_symlinks: bool,
@@ -511,6 +523,22 @@ pub trait ExecutorFileSystem: Send + Sync {
         options: WriteFileOptions,
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()>;
+
+    /// Creates a file only if its pathname is absent at the backend's atomic
+    /// creation boundary.
+    ///
+    /// Implementations must not emulate this with a separate existence check
+    /// followed by an overwrite-capable write. Backends without an atomic
+    /// primitive should retain the default `Unsupported` outcome.
+    fn create_file_if_absent<'a>(
+        &'a self,
+        _path: &'a PathUri,
+        _contents: Vec<u8>,
+        _options: WriteFileOptions,
+        _sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(async { Ok(CreateFileIfAbsentOutcome::Unsupported) })
+    }
 
     fn create_directory<'a>(
         &'a self,

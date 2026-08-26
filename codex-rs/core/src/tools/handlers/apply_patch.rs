@@ -45,6 +45,7 @@ use codex_apply_patch::ApplyPatchFileUpdateMode;
 use codex_apply_patch::Hunk;
 use codex_apply_patch::StreamingPatchParser;
 use codex_exec_server::ExecutorFileSystem;
+use codex_extension_api::ApplyPatchExecutionOutcome;
 use codex_extension_api::ToolCallOutcome;
 use codex_features::Feature;
 use codex_protocol::models::AdditionalPermissionProfile;
@@ -84,6 +85,10 @@ pub struct ApplyPatchHandler {
 enum ApplyPatchHandlerError {
     FunctionCall(FunctionCallError),
     PreparedReview(ApplyPatchPreparedReviewStop),
+    ExecutionStop {
+        error: FunctionCallError,
+        outcome: ApplyPatchExecutionOutcome,
+    },
 }
 
 impl From<FunctionCallError> for ApplyPatchHandlerError {
@@ -114,6 +119,10 @@ impl ApplyPatchHandlerError {
                     ToolCallOutcome::ApplyPatchPreparedReviewStopped { outcome },
                 )
             }
+            Self::ExecutionStop { error, outcome } => (
+                error,
+                ToolCallOutcome::ApplyPatchExecutionStopped { outcome },
+            ),
         }
     }
 
@@ -680,9 +689,13 @@ async fn execute_verified_patch(
         .run(&mut runtime, &request, &tool_ctx)
         .await
         .map(|result| result.output);
-    let (result, delta) = match result {
-        Ok(output) => (Ok(output.exec_output), Some(output.delta)),
-        Err(error) => (Err(error), Some(runtime.committed_delta().clone())),
+    let (result, delta, execution_stop) = match result {
+        Ok(output) => (
+            Ok(output.exec_output),
+            Some(output.delta),
+            output.execution_stop,
+        ),
+        Err(error) => (Err(error), Some(runtime.committed_delta().clone()), None),
     };
     let event_ctx = ToolEventCtx::new(
         tool_ctx.session.as_ref(),
@@ -690,10 +703,13 @@ async fn execute_verified_patch(
         &tool_ctx.call_id,
         tracker,
     );
-    emitter
-        .finish(event_ctx, result, delta.as_ref())
-        .await
-        .map_err(Into::into)
+    let result = emitter.finish(event_ctx, result, delta.as_ref()).await;
+    match (result, execution_stop) {
+        (Err(error), Some(outcome)) => {
+            Err(ApplyPatchHandlerError::ExecutionStop { error, outcome })
+        }
+        (result, _) => result.map_err(Into::into),
+    }
 }
 
 fn require_environment_id(

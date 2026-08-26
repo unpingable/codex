@@ -9,6 +9,7 @@ use crate::CapabilityRootsDiscoverParams;
 use crate::CapabilityRootsDiscoverResponse;
 use crate::CopyOptions;
 use crate::CreateDirectoryOptions;
+use crate::CreateFileIfAbsentOutcome;
 use crate::ExecServerRuntimePaths;
 use crate::ExecutorFileSystem;
 use crate::ExecutorFileSystemFuture;
@@ -30,6 +31,7 @@ use crate::fs_sandbox::FileSystemSandboxRunner;
 use crate::protocol::FsCanonicalizeParams;
 use crate::protocol::FsCopyParams;
 use crate::protocol::FsCreateDirectoryParams;
+use crate::protocol::FsCreateFileIfAbsentParams;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsReadDirectoryParams;
 use crate::protocol::FsReadFileParams;
@@ -165,6 +167,31 @@ impl SandboxedFileSystem {
         .expect_write_file()
         .map_err(map_sandbox_error)?;
         Ok(())
+    }
+
+    async fn create_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<CreateFileIfAbsentOutcome> {
+        let sandbox = require_platform_sandbox(sandbox)?;
+        validate_native_path(path)?;
+        let response = self
+            .run_sandboxed(
+                sandbox,
+                FsHelperRequest::CreateFileIfAbsent(FsCreateFileIfAbsentParams {
+                    path: path.clone(),
+                    data_base64: STANDARD.encode(contents),
+                    follow_symlinks: (!options.follow_symlinks).then_some(false),
+                    sandbox: None,
+                }),
+            )
+            .await?
+            .expect_create_file_if_absent()
+            .map_err(map_sandbox_error)?;
+        Ok(response.outcome)
     }
 
     async fn create_directory(
@@ -362,6 +389,18 @@ impl ExecutorFileSystem for SandboxedFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(SandboxedFileSystem::write_file(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
+    fn create_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(SandboxedFileSystem::create_file_if_absent(
             self, path, contents, options, sandbox,
         ))
     }

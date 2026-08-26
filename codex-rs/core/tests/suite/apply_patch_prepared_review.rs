@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use anyhow::Result;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
+use codex_extension_api::ApplyPatchExecutionOutcome;
 use codex_extension_api::ApplyPatchPreparedApprovalRequirement;
 use codex_extension_api::ApplyPatchPreparedChange;
 use codex_extension_api::ApplyPatchPreparedReviewContributor;
@@ -334,6 +335,87 @@ async fn prepared_review_does_not_bind_execution_to_the_verified_state() -> Resu
     .await;
 
     assert_eq!(fs::read_to_string(path)?, "prefix\nafter\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn add_exact_absence_conflict_preserves_external_writer_after_approval() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let reviewer = Arc::new(TestReviewer::new(
+        Ok(ToolDispatchReviewDecision::Continue),
+        Ok(ApplyPatchPreparedReviewDecision::Continue),
+    ));
+    let test = test_codex()
+        .with_extensions(extensions(reviewer.clone()))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let path = test.home.path().join("add-race.txt");
+    let patch = add_patch(&path.display().to_string(), "reviewed");
+    responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_apply_patch_custom_tool_call("add-race-patch", &patch),
+            responses::ev_completed("response-1"),
+        ]),
+    )
+    .await;
+    let follow_up = responses::mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_assistant_message("message-1", "done"),
+            responses::ev_completed("response-2"),
+        ]),
+    )
+    .await;
+
+    start_patch_turn(&test, PermissionProfile::read_only()).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ApplyPatchApprovalRequest(_))
+    })
+    .await;
+    let EventMsg::ApplyPatchApprovalRequest(approval) = event else {
+        unreachable!();
+    };
+    assert!(!path.exists());
+    assert_eq!(
+        lock(&reviewer.prepared_records)[0].changes,
+        [RecordedChange::Add {
+            path: PathUri::from_abs_path(&AbsolutePathBuf::from_absolute_path(path.clone())?),
+            content: "reviewed\n".to_string(),
+        }]
+    );
+
+    fs::write(&path, "external\n")?;
+    test.codex
+        .submit(Op::PatchApproval {
+            id: approval.call_id,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert_eq!(fs::read_to_string(path)?, "external\n");
+    assert_eq!(
+        lock(&reviewer.finishes).as_slice(),
+        [ToolCallOutcome::ApplyPatchExecutionStopped {
+            outcome: ApplyPatchExecutionOutcome::ExpectedStateMismatch,
+        }]
+    );
+    let output = serde_json::to_string(
+        &follow_up
+            .single_request()
+            .custom_tool_call_output("add-race-patch"),
+    )?;
+    assert!(
+        output.contains("expected Add target to be absent"),
+        "{output}"
+    );
     Ok(())
 }
 

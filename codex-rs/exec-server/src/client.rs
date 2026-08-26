@@ -70,6 +70,7 @@ use crate::protocol::FS_CANONICALIZE_METHOD;
 use crate::protocol::FS_CLOSE_METHOD;
 use crate::protocol::FS_COPY_METHOD;
 use crate::protocol::FS_CREATE_DIRECTORY_METHOD;
+use crate::protocol::FS_CREATE_FILE_IF_ABSENT_METHOD;
 use crate::protocol::FS_GET_METADATA_METHOD;
 use crate::protocol::FS_OPEN_METHOD;
 use crate::protocol::FS_READ_BLOCK_METHOD;
@@ -86,6 +87,8 @@ use crate::protocol::FsCopyParams;
 use crate::protocol::FsCopyResponse;
 use crate::protocol::FsCreateDirectoryParams;
 use crate::protocol::FsCreateDirectoryResponse;
+use crate::protocol::FsCreateFileIfAbsentParams;
+use crate::protocol::FsCreateFileIfAbsentResponse;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsGetMetadataResponse;
 use crate::protocol::FsOpenParams;
@@ -865,6 +868,13 @@ impl ExecServerClient {
         params: FsWriteFileParams,
     ) -> Result<FsWriteFileResponse, ExecServerError> {
         self.call(FS_WRITE_FILE_METHOD, &params).await
+    }
+
+    pub async fn fs_create_file_if_absent(
+        &self,
+        params: FsCreateFileIfAbsentParams,
+    ) -> Result<FsCreateFileIfAbsentResponse, ExecServerError> {
+        self.call(FS_CREATE_FILE_IF_ABSENT_METHOD, &params).await
     }
 
     pub async fn fs_create_directory(

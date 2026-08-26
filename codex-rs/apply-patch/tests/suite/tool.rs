@@ -1,5 +1,6 @@
 use assert_cmd::Command;
 use codex_apply_patch::CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR;
+use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::fs;
 use std::path::Path;
@@ -346,19 +347,20 @@ fn test_apply_patch_cli_move_overwrites_existing_destination() -> anyhow::Result
 }
 
 #[test]
-fn test_apply_patch_cli_add_overwrites_existing_file() -> anyhow::Result<()> {
+fn test_apply_patch_cli_add_preserves_existing_file() -> anyhow::Result<()> {
     let tmp = tempdir()?;
     let path = tmp.path().join("duplicate.txt");
     fs::write(&path, "old content\n")?;
+    let path_uri = PathUri::from_host_native_path(&path)?;
 
     run_apply_patch_in_dir(
         tmp.path(),
         "*** Begin Patch\n*** Add File: duplicate.txt\n+new content\n*** End Patch",
     )?
-    .success()
-    .stdout("Success. Updated the following files:\nA duplicate.txt\n");
+    .failure()
+    .stderr(format!("expected Add target to be absent: {path_uri}\n"));
 
-    assert_eq!(fs::read_to_string(&path)?, "new content\n");
+    assert_eq!(fs::read_to_string(&path)?, "old content\n");
 
     Ok(())
 }

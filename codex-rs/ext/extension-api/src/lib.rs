@@ -39,6 +39,7 @@ pub use codex_tools::TurnItemEmissionFuture;
 pub use codex_tools::TurnItemEmitter;
 pub use codex_tools::parse_tool_input_schema;
 pub use codex_tools::parse_tool_input_schema_without_compaction;
+pub use contributors::ApplyPatchExecutionOutcome;
 pub use contributors::ApplyPatchPreparedAction;
 pub use contributors::ApplyPatchPreparedApprovalRequirement;
 pub use contributors::ApplyPatchPreparedChange;

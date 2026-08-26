@@ -19,6 +19,7 @@ use crate::protocol::CAPABILITY_ROOTS_DISCOVER_METHOD;
 use crate::protocol::FS_CANONICALIZE_METHOD;
 use crate::protocol::FS_COPY_METHOD;
 use crate::protocol::FS_CREATE_DIRECTORY_METHOD;
+use crate::protocol::FS_CREATE_FILE_IF_ABSENT_METHOD;
 use crate::protocol::FS_GET_METADATA_METHOD;
 use crate::protocol::FS_OPEN_METHOD;
 use crate::protocol::FS_READ_DIRECTORY_METHOD;
@@ -32,6 +33,8 @@ use crate::protocol::FsCopyParams;
 use crate::protocol::FsCopyResponse;
 use crate::protocol::FsCreateDirectoryParams;
 use crate::protocol::FsCreateDirectoryResponse;
+use crate::protocol::FsCreateFileIfAbsentParams;
+use crate::protocol::FsCreateFileIfAbsentResponse;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsGetMetadataResponse;
 use crate::protocol::FsReadDirectoryEntry;
@@ -62,6 +65,8 @@ pub(crate) enum FsHelperRequest {
     ReadFile(FsReadFileParams),
     #[serde(rename = "fs/writeFile")]
     WriteFile(FsWriteFileParams),
+    #[serde(rename = "fs/createFileIfAbsent")]
+    CreateFileIfAbsent(FsCreateFileIfAbsentParams),
     #[serde(rename = "fs/createDirectory")]
     CreateDirectory(FsCreateDirectoryParams),
     #[serde(rename = "fs/getMetadata")]
@@ -107,6 +112,8 @@ pub(crate) enum FsHelperPayload {
     ReadFile(FsReadFileResponse),
     #[serde(rename = "fs/writeFile")]
     WriteFile(FsWriteFileResponse),
+    #[serde(rename = "fs/createFileIfAbsent")]
+    CreateFileIfAbsent(FsCreateFileIfAbsentResponse),
     #[serde(rename = "fs/createDirectory")]
     CreateDirectory(FsCreateDirectoryResponse),
     #[serde(rename = "fs/getMetadata")]
@@ -130,6 +137,7 @@ impl FsHelperPayload {
             Self::Open(_) => FS_OPEN_METHOD,
             Self::ReadFile(_) => FS_READ_FILE_METHOD,
             Self::WriteFile(_) => FS_WRITE_FILE_METHOD,
+            Self::CreateFileIfAbsent(_) => FS_CREATE_FILE_IF_ABSENT_METHOD,
             Self::CreateDirectory(_) => FS_CREATE_DIRECTORY_METHOD,
             Self::GetMetadata(_) => FS_GET_METADATA_METHOD,
             Self::Canonicalize(_) => FS_CANONICALIZE_METHOD,
@@ -163,6 +171,18 @@ impl FsHelperPayload {
         match self {
             Self::WriteFile(response) => Ok(response),
             other => Err(unexpected_response(FS_WRITE_FILE_METHOD, other.operation())),
+        }
+    }
+
+    pub(crate) fn expect_create_file_if_absent(
+        self,
+    ) -> Result<FsCreateFileIfAbsentResponse, JSONRPCErrorError> {
+        match self {
+            Self::CreateFileIfAbsent(response) => Ok(response),
+            other => Err(unexpected_response(
+                FS_CREATE_FILE_IF_ABSENT_METHOD,
+                other.operation(),
+            )),
         }
     }
 
@@ -285,6 +305,27 @@ pub(crate) async fn run_direct_request(
                 .await
                 .map_err(map_fs_error)?;
             Ok(FsHelperPayload::WriteFile(FsWriteFileResponse {}))
+        }
+        FsHelperRequest::CreateFileIfAbsent(params) => {
+            let bytes = STANDARD.decode(params.data_base64).map_err(|err| {
+                invalid_request(format!(
+                    "{FS_CREATE_FILE_IF_ABSENT_METHOD} requires valid base64 dataBase64: {err}"
+                ))
+            })?;
+            let outcome = file_system
+                .create_file_if_absent(
+                    &params.path,
+                    bytes,
+                    WriteFileOptions {
+                        follow_symlinks: params.follow_symlinks.unwrap_or(true),
+                    },
+                    /*sandbox*/ None,
+                )
+                .await
+                .map_err(map_fs_error)?;
+            Ok(FsHelperPayload::CreateFileIfAbsent(
+                FsCreateFileIfAbsentResponse { outcome },
+            ))
         }
         FsHelperRequest::CreateDirectory(params) => {
             file_system

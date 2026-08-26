@@ -11,6 +11,15 @@ use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
 use crate::ToolDispatchReviewOutcome;
 
+/// Typed execution-time stop for exact-absence `apply_patch` Add operations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApplyPatchExecutionOutcome {
+    /// The Add target was occupied at the backend's atomic creation boundary.
+    ExpectedStateMismatch,
+    /// The selected filesystem cannot enforce exact-absence creation.
+    Unsupported,
+}
+
 /// Future returned by one tool-lifecycle callback.
 pub type ToolLifecycleFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
@@ -33,6 +42,11 @@ pub enum ToolCallOutcome {
     ApplyPatchPreparedReviewStopped {
         /// Semantic outcome from the prepared-patch review boundary.
         outcome: ApplyPatchPreparedReviewOutcome,
+    },
+    /// A reviewed and authorized Add stopped at its exact-absence effect boundary.
+    ApplyPatchExecutionStopped {
+        /// Semantic execution outcome, separate from review and approval.
+        outcome: ApplyPatchExecutionOutcome,
     },
     /// The tool did not produce a normal output.
     Failed {

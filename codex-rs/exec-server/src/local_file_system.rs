@@ -15,11 +15,13 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use tokio::io;
 use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
 
 use crate::CopyOptions;
 use crate::CreateDirectoryOptions;
+use crate::CreateFileIfAbsentOutcome;
 use crate::ExecServerRuntimePaths;
 use crate::ExecutorFileSystem;
 use crate::ExecutorFileSystemFuture;
@@ -160,6 +162,19 @@ impl LocalFileSystem {
             .await
     }
 
+    async fn create_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<CreateFileIfAbsentOutcome> {
+        let (file_system, sandbox) = self.file_system_for(sandbox)?;
+        file_system
+            .create_file_if_absent(path, contents, options, sandbox)
+            .await
+    }
+
     async fn create_directory(
         &self,
         path: &PathUri,
@@ -257,6 +272,18 @@ impl ExecutorFileSystem for LocalFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(LocalFileSystem::write_file(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
+    fn create_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(LocalFileSystem::create_file_if_absent(
             self, path, contents, options, sandbox,
         ))
     }
@@ -381,6 +408,19 @@ impl UnsandboxedFileSystem {
             .await
     }
 
+    async fn create_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<CreateFileIfAbsentOutcome> {
+        reject_platform_sandbox_context(sandbox)?;
+        self.file_system
+            .create_file_if_absent(path, contents, options, /*sandbox*/ None)
+            .await
+    }
+
     async fn create_directory(
         &self,
         path: &PathUri,
@@ -483,6 +523,18 @@ impl ExecutorFileSystem for UnsandboxedFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(UnsandboxedFileSystem::write_file(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
+    fn create_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(UnsandboxedFileSystem::create_file_if_absent(
             self, path, contents, options, sandbox,
         ))
     }
@@ -629,6 +681,38 @@ impl DirectFileSystem {
             tokio::fs::write(path.as_path(), contents).await
         } else {
             no_follow::write_file(path.as_path(), contents).await
+        }
+    }
+
+    async fn create_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<CreateFileIfAbsentOutcome> {
+        reject_sandbox_context(sandbox)?;
+        let path = path.to_abs_path()?;
+        let result = if options.follow_symlinks {
+            async {
+                let mut file = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path.as_path())
+                    .await?;
+                file.write_all(&contents).await?;
+                file.flush().await
+            }
+            .await
+        } else {
+            no_follow::create_file_if_absent(path.as_path(), contents).await
+        };
+        match result {
+            Ok(()) => Ok(CreateFileIfAbsentOutcome::Applied),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                Ok(CreateFileIfAbsentOutcome::ExpectedStateMismatch)
+            }
+            Err(error) => Err(error),
         }
     }
 
@@ -977,6 +1061,18 @@ impl ExecutorFileSystem for DirectFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(DirectFileSystem::write_file(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
+    fn create_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(DirectFileSystem::create_file_if_absent(
             self, path, contents, options, sandbox,
         ))
     }

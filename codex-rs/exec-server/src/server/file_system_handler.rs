@@ -17,6 +17,7 @@ use crate::RemoveOptions;
 use crate::WriteFileOptions;
 use crate::file_read::FileReadHandleManager;
 use crate::local_file_system::LocalFileSystem;
+use crate::protocol::FS_CREATE_FILE_IF_ABSENT_METHOD;
 use crate::protocol::FS_READ_DIRECTORY_METHOD;
 use crate::protocol::FS_WRITE_FILE_METHOD;
 use crate::protocol::FsCanonicalizeParams;
@@ -27,6 +28,8 @@ use crate::protocol::FsCopyParams;
 use crate::protocol::FsCopyResponse;
 use crate::protocol::FsCreateDirectoryParams;
 use crate::protocol::FsCreateDirectoryResponse;
+use crate::protocol::FsCreateFileIfAbsentParams;
+use crate::protocol::FsCreateFileIfAbsentResponse;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsGetMetadataResponse;
 use crate::protocol::FsOpenParams;
@@ -200,6 +203,30 @@ impl FileSystemHandler {
             .await
             .map_err(map_fs_error)?;
         Ok(FsWriteFileResponse {})
+    }
+
+    pub(crate) async fn create_file_if_absent(
+        &self,
+        params: FsCreateFileIfAbsentParams,
+    ) -> Result<FsCreateFileIfAbsentResponse, JSONRPCErrorError> {
+        let bytes = STANDARD.decode(params.data_base64).map_err(|err| {
+            invalid_request(format!(
+                "{FS_CREATE_FILE_IF_ABSENT_METHOD} requires valid base64 dataBase64: {err}"
+            ))
+        })?;
+        let outcome = self
+            .file_system
+            .create_file_if_absent(
+                &params.path,
+                bytes,
+                WriteFileOptions {
+                    follow_symlinks: params.follow_symlinks.unwrap_or(true),
+                },
+                params.sandbox.as_ref(),
+            )
+            .await
+            .map_err(map_fs_error)?;
+        Ok(FsCreateFileIfAbsentResponse { outcome })
     }
 
     pub(crate) async fn create_directory(

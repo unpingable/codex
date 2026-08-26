@@ -240,6 +240,22 @@ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<(
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
 }
 
+pub(super) async fn create_file_if_absent(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let handle = open_handle(
+            &path,
+            FILE_READ_ATTRIBUTES | FILE_WRITE_DATA,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE,
+        )?;
+        let mut file = std::fs::File::from(handle);
+        validate_regular_file(&file, &path)?;
+        file.write_all(&contents)
+    })
+    .await
+    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+}
+
 pub(super) async fn metadata(path: PathBuf) -> io::Result<std::fs::Metadata> {
     tokio::task::spawn_blocking(move || open_entry(&path)?.metadata())
         .await

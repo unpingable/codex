@@ -145,6 +145,34 @@ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<(
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
 }
 
+pub(super) async fn create_file_if_absent(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let (parent, leaf) = parent(&path)?;
+        let file = openat(
+            &parent,
+            leaf,
+            OFlags::WRONLY
+                | OFlags::CREATE
+                | OFlags::EXCL
+                | OFlags::NOFOLLOW
+                | OFlags::NONBLOCK
+                | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )
+        .map_err(io::Error::from)?;
+        let mut file = std::fs::File::from(file);
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path is not a regular file",
+            ));
+        }
+        file.write_all(&contents)
+    })
+    .await
+    .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+}
+
 fn metadata_sync(path: &Path) -> io::Result<FileMetadata> {
     let components = components(path)?;
 

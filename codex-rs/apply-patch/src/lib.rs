@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use anyhow::Result;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_exec_server::CreateFileIfAbsentOutcome;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
@@ -107,6 +108,12 @@ pub enum ApplyPatchError {
     /// A patch path could not be resolved as a path URI.
     #[error(transparent)]
     PathUri(#[from] PathUriParseError),
+    /// An Add target was occupied at the backend's atomic creation boundary.
+    #[error("expected Add target to be absent: {0}")]
+    ExpectedStateMismatch(PathUri),
+    /// The selected filesystem cannot atomically create an absent Add target.
+    #[error("exact-absence Add is unsupported by the selected filesystem: {0}")]
+    ExactAbsenceCreationUnsupported(PathUri),
     /// A raw patch body was provided without an explicit `apply_patch` invocation.
     #[error(
         "patch detected without explicit call to apply_patch. Rerun as [\"apply_patch\", \"<patch>\"]"
@@ -442,7 +449,20 @@ async fn apply_hunks_with_options(
             writeln!(stderr, "{msg}").map_err(|error| {
                 ApplyPatchFailure::new(ApplyPatchError::from(error), delta.clone())
             })?;
-            let error = if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            let error = if let Some(apply_patch_error) = error.downcast_ref::<ApplyPatchError>() {
+                match apply_patch_error {
+                    ApplyPatchError::ExpectedStateMismatch(path) => {
+                        ApplyPatchError::ExpectedStateMismatch(path.clone())
+                    }
+                    ApplyPatchError::ExactAbsenceCreationUnsupported(path) => {
+                        ApplyPatchError::ExactAbsenceCreationUnsupported(path.clone())
+                    }
+                    _ => ApplyPatchError::IoError(IoError {
+                        context: msg,
+                        source: std::io::Error::other(error),
+                    }),
+                }
+            } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
                 ApplyPatchError::from(io)
             } else {
                 ApplyPatchError::IoError(IoError {
@@ -506,29 +526,37 @@ async fn apply_hunks_to_files(
         let path_uri = hunk.resolve_path(cwd)?;
         match hunk {
             Hunk::AddFile { contents, .. } => {
-                let overwritten_content = read_optional_file_text_for_delta(
-                    &path_uri,
+                let outcome = match create_file_if_absent_with_missing_parent_retry(
                     fs,
+                    &path_uri,
+                    contents.clone().into_bytes(),
                     follow_symlinks,
                     sandbox,
-                    &mut delta.exact,
                 )
-                .await;
-                try_write!(
-                    write_file_with_missing_parent_retry(
-                        fs,
-                        &path_uri,
-                        contents.clone().into_bytes(),
-                        follow_symlinks,
-                        sandbox,
-                    )
-                    .await
-                );
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        delta.exact = false;
+                        return Err(error);
+                    }
+                };
+                match outcome {
+                    CreateFileIfAbsentOutcome::Applied => {}
+                    CreateFileIfAbsentOutcome::ExpectedStateMismatch => {
+                        return Err(ApplyPatchError::ExpectedStateMismatch(path_uri).into());
+                    }
+                    CreateFileIfAbsentOutcome::Unsupported => {
+                        return Err(
+                            ApplyPatchError::ExactAbsenceCreationUnsupported(path_uri).into()
+                        );
+                    }
+                }
                 delta.changes.push(AppliedPatchChange {
                     path: path_uri,
                     change: AppliedPatchFileChange::Add {
                         content: contents.clone(),
-                        overwritten_content,
+                        overwritten_content: None,
                     },
                 });
                 added.push(affected_path);
@@ -851,6 +879,64 @@ async fn write_file_with_missing_parent_retry(
         Err(err) => Err(err).with_context(|| {
             format!(
                 "Failed to write file {}",
+                path.inferred_native_path_string()
+            )
+        }),
+    }
+}
+
+async fn create_file_if_absent_with_missing_parent_retry(
+    fs: &dyn ExecutorFileSystem,
+    path: &PathUri,
+    contents: Vec<u8>,
+    follow_symlinks: bool,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> anyhow::Result<CreateFileIfAbsentOutcome> {
+    match fs
+        .create_file_if_absent(
+            path,
+            contents.clone(),
+            WriteFileOptions { follow_symlinks },
+            sandbox,
+        )
+        .await
+    {
+        Ok(outcome) => Ok(outcome),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                fs.create_directory(
+                    &parent,
+                    CreateDirectoryOptions {
+                        recursive: true,
+                        follow_symlinks,
+                    },
+                    sandbox,
+                )
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to create parent directories for {}",
+                        path.inferred_native_path_string()
+                    )
+                })?;
+            }
+            fs.create_file_if_absent(
+                path,
+                contents,
+                WriteFileOptions { follow_symlinks },
+                sandbox,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to create file {}",
+                    path.inferred_native_path_string()
+                )
+            })
+        }
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "Failed to create file {}",
                 path.inferred_native_path_string()
             )
         }),
@@ -1394,26 +1480,23 @@ mod tests {
         fs::write(dir.path().join("source.txt"), "before\n").unwrap();
         let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute test path");
 
-        for patch in [
-            wrap_patch("*** Add File: binary.dat\n+text"),
-            wrap_patch("*** Update File: source.txt\n*** Move to: binary.dat\n@@\n-before\n+after"),
-        ] {
-            fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            let delta = apply_patch(
-                &patch,
-                &cwd,
-                &mut stdout,
-                &mut stderr,
-                LOCAL_FS.as_ref(),
-                /*sandbox*/ None,
-            )
-            .await
-            .unwrap();
+        fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        let patch =
+            wrap_patch("*** Update File: source.txt\n*** Move to: binary.dat\n@@\n-before\n+after");
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let delta = apply_patch(
+            &patch,
+            &cwd,
+            &mut stdout,
+            &mut stderr,
+            LOCAL_FS.as_ref(),
+            /*sandbox*/ None,
+        )
+        .await
+        .unwrap();
 
-            assert!(!delta.is_exact());
-        }
+        assert!(!delta.is_exact());
     }
 
     #[cfg(unix)]

@@ -29,6 +29,8 @@ use tokio_tungstenite::tungstenite::Message;
 use super::*;
 use crate::client_api::DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT;
 use crate::client_api::ExecServerTransportParams;
+use crate::protocol::EnvironmentCapabilities;
+use crate::protocol::EnvironmentInfo;
 use crate::protocol::FS_COPY_METHOD;
 use crate::protocol::FS_CREATE_DIRECTORY_METHOD;
 use crate::protocol::FS_GET_METADATA_METHOD;
@@ -42,6 +44,46 @@ use crate::protocol::FsReadFileResponse;
 use crate::protocol::INITIALIZE_METHOD;
 use crate::protocol::INITIALIZED_METHOD;
 use crate::protocol::InitializeResponse;
+
+#[tokio::test]
+async fn remote_exact_absence_creation_is_unsupported_without_capability() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("listener should bind");
+    let websocket_url = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("listener should accept");
+        let mut websocket = accept_async(stream)
+            .await
+            .expect("websocket handshake should succeed");
+        let mut environment_info = EnvironmentInfo::local();
+        environment_info.capabilities = EnvironmentCapabilities::default();
+        complete_websocket_initialize_with_environment_info(&mut websocket, Some(environment_info))
+            .await;
+    });
+    let file_system = RemoteFileSystem::new(LazyRemoteExecServerClient::new(
+        ExecServerTransportParams::websocket_url(
+            websocket_url,
+            DEFAULT_REMOTE_EXEC_SERVER_CONNECT_TIMEOUT,
+        ),
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    ));
+    let path = PathUri::parse("file:///workspace/new.txt").expect("valid path URI");
+
+    assert_eq!(
+        file_system
+            .create_file_if_absent(
+                &path,
+                b"contents".to_vec(),
+                Default::default(),
+                /*sandbox*/ None,
+            )
+            .await
+            .expect("unsupported should be a typed outcome"),
+        CreateFileIfAbsentOutcome::Unsupported,
+    );
+    server.await.expect("recording server should succeed");
+}
 
 #[tokio::test]
 async fn remote_file_system_sends_path_and_sandbox_cwd_uris_without_native_conversion() {
@@ -604,6 +646,13 @@ fn non_native_cwd() -> PathUri {
 }
 
 async fn complete_websocket_initialize(websocket: &mut WebSocketStream<TcpStream>) {
+    complete_websocket_initialize_with_environment_info(websocket, /*environment_info*/ None).await;
+}
+
+async fn complete_websocket_initialize_with_environment_info(
+    websocket: &mut WebSocketStream<TcpStream>,
+    environment_info: Option<EnvironmentInfo>,
+) {
     let request = match read_jsonrpc_websocket(websocket).await {
         JSONRPCMessage::Request(request) if request.method == INITIALIZE_METHOD => request,
         other => panic!("expected initialize request, got {other:?}"),
@@ -614,7 +663,7 @@ async fn complete_websocket_initialize(websocket: &mut WebSocketStream<TcpStream
             id: request.id,
             result: serde_json::to_value(InitializeResponse {
                 session_id: "session-1".to_string(),
-                environment_info: None,
+                environment_info,
             })
             .expect("initialize response should serialize"),
         }),

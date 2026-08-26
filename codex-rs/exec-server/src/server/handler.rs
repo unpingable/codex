@@ -35,6 +35,8 @@ use crate::protocol::FsCopyParams;
 use crate::protocol::FsCopyResponse;
 use crate::protocol::FsCreateDirectoryParams;
 use crate::protocol::FsCreateDirectoryResponse;
+use crate::protocol::FsCreateFileIfAbsentParams;
+use crate::protocol::FsCreateFileIfAbsentResponse;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsGetMetadataResponse;
 use crate::protocol::FsOpenParams;
@@ -325,6 +327,14 @@ impl ExecServerHandler {
     ) -> Result<FsWriteFileResponse, JSONRPCErrorError> {
         self.require_initialized_for("filesystem")?;
         self.file_system.write_file(params).await
+    }
+
+    pub(crate) async fn fs_create_file_if_absent(
+        &self,
+        params: FsCreateFileIfAbsentParams,
+    ) -> Result<FsCreateFileIfAbsentResponse, JSONRPCErrorError> {
+        self.require_initialized_for("filesystem")?;
+        self.file_system.create_file_if_absent(params).await
     }
 
     pub(crate) async fn fs_create_directory(

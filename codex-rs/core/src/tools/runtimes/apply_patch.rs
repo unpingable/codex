@@ -61,6 +61,7 @@ pub struct ApplyPatchRuntime {
 pub struct ApplyPatchRuntimeOutput {
     pub exec_output: ExecToolCallOutput,
     pub delta: AppliedPatchDelta,
+    pub execution_stop: Option<codex_extension_api::ApplyPatchExecutionOutcome>,
 }
 
 impl ApplyPatchRuntime {
@@ -199,9 +200,21 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         let stderr = String::from_utf8_lossy(&stderr).into_owned();
         let failed = result.is_err();
         let exit_code = if failed { 1 } else { 0 };
-        let delta = match result {
-            Ok(delta) => delta,
-            Err(failure) => failure.into_parts().1,
+        let (delta, execution_stop) = match result {
+            Ok(delta) => (delta, None),
+            Err(failure) => {
+                let (error, delta) = failure.into_parts();
+                let execution_stop = match error {
+                    codex_apply_patch::ApplyPatchError::ExpectedStateMismatch(_) => {
+                        Some(codex_extension_api::ApplyPatchExecutionOutcome::ExpectedStateMismatch)
+                    }
+                    codex_apply_patch::ApplyPatchError::ExactAbsenceCreationUnsupported(_) => {
+                        Some(codex_extension_api::ApplyPatchExecutionOutcome::Unsupported)
+                    }
+                    _ => None,
+                };
+                (delta, execution_stop)
+            }
         };
         self.committed_delta.append(delta);
         let output = ExecToolCallOutput {
@@ -232,6 +245,7 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         Ok(ApplyPatchRuntimeOutput {
             exec_output: output,
             delta: self.committed_delta.clone(),
+            execution_stop,
         })
     }
 }

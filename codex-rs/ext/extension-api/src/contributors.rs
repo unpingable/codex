@@ -61,6 +61,7 @@ pub use tool_dispatch_review::ToolDispatchReviewFuture;
 pub use tool_dispatch_review::ToolDispatchReviewInput;
 pub use tool_dispatch_review::ToolDispatchReviewOutcome;
 pub use tool_dispatch_review::ToolDispatchReviewSource;
+pub use tool_lifecycle::ApplyPatchExecutionOutcome;
 pub use tool_lifecycle::ToolCallOutcome;
 pub use tool_lifecycle::ToolFinishInput;
 pub use tool_lifecycle::ToolLifecycleFuture;

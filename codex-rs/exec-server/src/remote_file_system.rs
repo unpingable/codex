@@ -11,6 +11,7 @@ use tracing::trace;
 
 use crate::CopyOptions;
 use crate::CreateDirectoryOptions;
+use crate::CreateFileIfAbsentOutcome;
 use crate::ExecServerError;
 use crate::ExecutorFileSystem;
 use crate::ExecutorFileSystemFuture;
@@ -29,6 +30,7 @@ use crate::client::LazyRemoteExecServerClient;
 use crate::protocol::FsCanonicalizeParams;
 use crate::protocol::FsCopyParams;
 use crate::protocol::FsCreateDirectoryParams;
+use crate::protocol::FsCreateFileIfAbsentParams;
 use crate::protocol::FsGetMetadataParams;
 use crate::protocol::FsReadDirectoryParams;
 use crate::protocol::FsReadFileParams;
@@ -129,6 +131,31 @@ impl RemoteFileSystem {
         self.metadata_requests.lock().await.clear();
         result.map_err(map_remote_error)?;
         Ok(())
+    }
+
+    async fn create_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<CreateFileIfAbsentOutcome> {
+        trace!("remote fs create_file_if_absent");
+        let client = self.client.get().await.map_err(map_remote_error)?;
+        let environment_info = client.environment_info().await.map_err(map_remote_error)?;
+        if !environment_info.capabilities.exact_absence_file_creation {
+            return Ok(CreateFileIfAbsentOutcome::Unsupported);
+        }
+        let result = client
+            .fs_create_file_if_absent(FsCreateFileIfAbsentParams {
+                path: path.clone(),
+                data_base64: STANDARD.encode(contents),
+                follow_symlinks: (!options.follow_symlinks).then_some(false),
+                sandbox: remote_sandbox_context(sandbox),
+            })
+            .await;
+        self.metadata_requests.lock().await.clear();
+        Ok(result.map_err(map_remote_error)?.outcome)
     }
 
     async fn create_directory(
@@ -340,6 +367,18 @@ impl ExecutorFileSystem for RemoteFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, ()> {
         Box::pin(RemoteFileSystem::write_file(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
+    fn create_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
+        Box::pin(RemoteFileSystem::create_file_if_absent(
             self, path, contents, options, sandbox,
         ))
     }
