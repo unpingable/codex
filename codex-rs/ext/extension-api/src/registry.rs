@@ -17,6 +17,10 @@ use crate::SkillInvocationContributor;
 use crate::ThreadLifecycleContributor;
 use crate::TokenUsageContributor;
 use crate::ToolContributor;
+use crate::ToolDispatchReviewContributor;
+use crate::ToolDispatchReviewDecision;
+use crate::ToolDispatchReviewError;
+use crate::ToolDispatchReviewInput;
 use crate::ToolLifecycleContributor;
 use crate::TurnInputContributor;
 use crate::TurnItemContributor;
@@ -42,6 +46,7 @@ impl<C: Sync> Default for ExtensionRegistryBuilder<C> {
                 mcp_server_contributors: Vec::new(),
                 turn_input_contributors: Vec::new(),
                 tool_contributors: Vec::new(),
+                tool_dispatch_review_contributors: Vec::new(),
                 tool_lifecycle_contributors: Vec::new(),
                 turn_item_contributors: Vec::new(),
             },
@@ -127,6 +132,16 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
         self.registry.tool_contributors.push(contributor);
     }
 
+    /// Registers one independent tool-dispatch review contributor.
+    pub fn tool_dispatch_review_contributor(
+        &mut self,
+        contributor: Arc<dyn ToolDispatchReviewContributor>,
+    ) {
+        self.registry
+            .tool_dispatch_review_contributors
+            .push(contributor);
+    }
+
     /// Registers one tool-lifecycle contributor.
     pub fn tool_lifecycle_contributor(&mut self, contributor: Arc<dyn ToolLifecycleContributor>) {
         self.registry.tool_lifecycle_contributors.push(contributor);
@@ -155,6 +170,7 @@ pub struct ExtensionRegistry<C: Sync> {
     mcp_server_contributors: Vec<Arc<dyn McpServerContributor<C>>>,
     turn_input_contributors: Vec<Arc<dyn TurnInputContributor>>,
     tool_contributors: Vec<Arc<dyn ToolContributor>>,
+    tool_dispatch_review_contributors: Vec<Arc<dyn ToolDispatchReviewContributor>>,
     tool_lifecycle_contributors: Vec<Arc<dyn ToolLifecycleContributor>>,
     turn_item_contributors: Vec<Arc<dyn TurnItemContributor>>,
     approval_review_contributors: Vec<Arc<dyn ApprovalReviewContributor>>,
@@ -259,6 +275,31 @@ impl<C: Sync> ExtensionRegistry<C> {
     /// Returns the registered native tool contributors.
     pub fn tool_contributors(&self) -> &[Arc<dyn ToolContributor>] {
         &self.tool_contributors
+    }
+
+    /// Runs registered dispatch reviewers in order until one stops the invocation.
+    ///
+    /// All contributors must return `Continue` for normal Codex handling to
+    /// proceed. An empty reviewer set therefore preserves existing behavior.
+    pub async fn review_tool_dispatch(
+        &self,
+        input: &ToolDispatchReviewInput<'_>,
+    ) -> Result<ToolDispatchReviewDecision, ToolDispatchReviewError> {
+        for contributor in &self.tool_dispatch_review_contributors {
+            let decision = contributor.review(input).await?;
+            match decision {
+                ToolDispatchReviewDecision::Continue => {}
+                ToolDispatchReviewDecision::Refuse { .. }
+                | ToolDispatchReviewDecision::Indeterminate { .. } => return Ok(decision),
+            }
+        }
+
+        Ok(ToolDispatchReviewDecision::Continue)
+    }
+
+    /// Whether dispatch-review envelope construction is needed.
+    pub fn has_tool_dispatch_review_contributors(&self) -> bool {
+        !self.tool_dispatch_review_contributors.is_empty()
     }
 
     /// Returns the registered tool-lifecycle contributors.

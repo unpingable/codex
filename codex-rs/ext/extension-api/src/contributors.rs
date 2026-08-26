@@ -18,6 +18,7 @@ mod mcp;
 mod prompt;
 mod skill_invocation;
 mod thread_lifecycle;
+mod tool_dispatch_review;
 mod tool_lifecycle;
 mod turn_input;
 mod turn_lifecycle;
@@ -42,6 +43,14 @@ pub use thread_lifecycle::ThreadReadyInput;
 pub use thread_lifecycle::ThreadResumeInput;
 pub use thread_lifecycle::ThreadStartInput;
 pub use thread_lifecycle::ThreadStopInput;
+pub use tool_dispatch_review::ToolDispatchEnvironment;
+pub use tool_dispatch_review::ToolDispatchEnvironmentState;
+pub use tool_dispatch_review::ToolDispatchReviewDecision;
+pub use tool_dispatch_review::ToolDispatchReviewError;
+pub use tool_dispatch_review::ToolDispatchReviewFuture;
+pub use tool_dispatch_review::ToolDispatchReviewInput;
+pub use tool_dispatch_review::ToolDispatchReviewOutcome;
+pub use tool_dispatch_review::ToolDispatchReviewSource;
 pub use tool_lifecycle::ToolCallOutcome;
 pub use tool_lifecycle::ToolFinishInput;
 pub use tool_lifecycle::ToolLifecycleFuture;
@@ -314,6 +323,18 @@ pub trait ToolContributor: Send + Sync {
     }
 }
 
+/// Independent decision boundary for finalized tool invocations.
+///
+/// Implementations must treat `Continue` as permission to enter normal Codex
+/// handling, not as approval to execute. A refusal, indeterminate result, or
+/// reviewer failure stops the exact invocation before lifecycle start, native
+/// approval, sandbox selection, and handler execution.
+pub trait ToolDispatchReviewContributor: Send + Sync {
+    /// Reviews one finalized generic invocation without rewriting it.
+    fn review<'a>(&'a self, input: &'a ToolDispatchReviewInput<'a>)
+    -> ToolDispatchReviewFuture<'a>;
+}
+
 /// Contributor for host-owned tool lifecycle gates.
 ///
 /// Implementations should use these callbacks to observe tool execution and its
@@ -331,7 +352,8 @@ pub trait ToolLifecycleContributor: Send + Sync {
     /// Called after the tool call returns, is blocked, fails, or is cancelled.
     ///
     /// A matching start callback does not exist when execution is blocked,
-    /// hook-provided input cannot be applied, or cancellation wins first.
+    /// dispatch review stops the invocation, hook-provided input cannot be
+    /// applied, or cancellation wins first.
     fn on_tool_finish<'a>(&'a self, _input: ToolFinishInput<'a>) -> ToolLifecycleFuture<'a> {
         Box::pin(std::future::ready(()))
     }

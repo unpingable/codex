@@ -20,6 +20,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::control_tool_analytics::ControlToolCallGuard;
+use crate::tools::dispatch_review::review_tool_dispatch;
 use crate::tools::flat_tool_name;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::hook_names::HookToolName;
@@ -617,6 +618,25 @@ impl ToolRegistry {
                     updated_input: None,
                 } => {}
             }
+        }
+
+        if let Err(review_stop) = review_tool_dispatch(&invocation, &permission_profile).await {
+            let outcome = review_stop.outcome();
+            let err = FunctionCallError::RespondToModel(review_stop.model_feedback());
+            tracing::warn!(
+                tool_name = %invocation.tool_name,
+                call_id = %invocation.call_id,
+                dispatch_review_outcome = ?outcome,
+                "tool dispatch review stopped invocation"
+            );
+            dispatch_trace.record_failed(&err);
+            notify_tool_finish_if_unclaimed(
+                &invocation,
+                terminal_outcome_reached.as_deref(),
+                ToolCallOutcome::DispatchReviewStopped { outcome },
+            )
+            .await;
+            return Err(err);
         }
 
         notify_tool_start(&invocation).await;

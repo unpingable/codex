@@ -8,6 +8,7 @@ use codex_tools::ToolPayload;
 
 use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
+use crate::ToolDispatchReviewOutcome;
 
 /// Future returned by one tool-lifecycle callback.
 pub type ToolLifecycleFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
@@ -22,6 +23,11 @@ pub enum ToolCallOutcome {
     },
     /// The tool was blocked by host policy before the handler ran.
     Blocked,
+    /// Independent dispatch review stopped the invocation before the handler ran.
+    DispatchReviewStopped {
+        /// Semantic outcome from the dispatch-review boundary.
+        outcome: ToolDispatchReviewOutcome,
+    },
     /// The tool did not produce a normal output.
     Failed {
         /// Whether the host reached the tool handler before the failure.
