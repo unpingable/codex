@@ -46,6 +46,35 @@ use serde_json::Value;
 
 pub(crate) type ToolTelemetryTags = Vec<(&'static str, String)>;
 
+pub(crate) struct CoreToolFailure {
+    pub(crate) error: FunctionCallError,
+    pub(crate) lifecycle_outcome: ToolCallOutcome,
+}
+
+impl std::fmt::Display for CoreToolFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(formatter)
+    }
+}
+
+impl CoreToolFailure {
+    fn handler_failed(error: FunctionCallError) -> Self {
+        Self {
+            error,
+            lifecycle_outcome: ToolCallOutcome::Failed {
+                handler_executed: true,
+            },
+        }
+    }
+
+    pub(crate) fn new(error: FunctionCallError, lifecycle_outcome: ToolCallOutcome) -> Self {
+        Self {
+            error,
+            lifecycle_outcome,
+        }
+    }
+}
+
 pub use codex_tools::ToolExecutor;
 pub use codex_tools::ToolExposure;
 
@@ -54,6 +83,19 @@ pub use codex_tools::ToolExposure;
 /// Implementers provide the shared `ToolExecutor` behavior plus optional
 /// core-owned metadata for hooks, telemetry, tool search, and argument diffs.
 pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
+    /// Executes a tool while retaining a typed lifecycle outcome for terminal
+    /// conditions discovered inside a handler.
+    fn handle_with_lifecycle(
+        &self,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'_, Result<Box<dyn ToolOutput>, CoreToolFailure>> {
+        Box::pin(async move {
+            self.handle(invocation)
+                .await
+                .map_err(CoreToolFailure::handler_failed)
+        })
+    }
+
     /// Whether this built-in control tool needs a structured tool-call event.
     fn is_builtin_control_tool(&self) -> bool {
         false
@@ -726,9 +768,7 @@ impl ToolRegistry {
         // A PostToolUse block rejects the result, not the already-completed tool execution.
         let lifecycle_outcome = match &result {
             Ok(_) => ToolCallOutcome::Completed { success },
-            Err(_) => ToolCallOutcome::Failed {
-                handler_executed: true,
-            },
+            Err(failure) => failure.lifecycle_outcome,
         };
         notify_tool_finish_if_unclaimed(
             &invocation,
@@ -767,9 +807,9 @@ impl ToolRegistry {
                 );
                 Ok(result)
             }
-            Err(err) => {
-                dispatch_trace.record_failed(&err);
-                Err(err)
+            Err(failure) => {
+                dispatch_trace.record_failed(&failure.error);
+                Err(failure.error)
             }
         }
     }
@@ -791,10 +831,10 @@ async fn notify_tool_finish_if_unclaimed(
 async fn handle_any_tool(
     tool: &dyn CoreToolRuntime,
     invocation: ToolInvocation,
-) -> Result<AnyToolResult, FunctionCallError> {
+) -> Result<AnyToolResult, CoreToolFailure> {
     let call_id = invocation.call_id.clone();
     let payload = invocation.payload.clone();
-    let output = tool.handle(invocation.clone()).await?;
+    let output = tool.handle_with_lifecycle(invocation.clone()).await?;
     if output.contains_external_context()
         && invocation.turn.config.memories.disable_on_external_context
     {

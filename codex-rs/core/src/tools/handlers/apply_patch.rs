@@ -14,6 +14,8 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
+use crate::tools::apply_patch_review::ApplyPatchPreparedReviewStop;
+use crate::tools::apply_patch_review::review_prepared_apply_patch;
 use crate::tools::context::ApplyPatchToolOutput;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
@@ -28,6 +30,7 @@ use crate::tools::handlers::resolve_tool_environment;
 use crate::tools::handlers::updated_hook_command;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::orchestrator::ToolOrchestrator;
+use crate::tools::registry::CoreToolFailure;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::PostToolUsePayload;
 use crate::tools::registry::PreToolUsePayload;
@@ -42,6 +45,7 @@ use codex_apply_patch::ApplyPatchFileUpdateMode;
 use codex_apply_patch::Hunk;
 use codex_apply_patch::StreamingPatchParser;
 use codex_exec_server::ExecutorFileSystem;
+use codex_extension_api::ToolCallOutcome;
 use codex_features::Feature;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_protocol::models::FileSystemPermissions;
@@ -75,6 +79,47 @@ fn apply_patch_file_update_mode(turn: &TurnContext) -> ApplyPatchFileUpdateMode 
 #[derive(Default)]
 pub struct ApplyPatchHandler {
     multi_environment: bool,
+}
+
+enum ApplyPatchHandlerError {
+    FunctionCall(FunctionCallError),
+    PreparedReview(ApplyPatchPreparedReviewStop),
+}
+
+impl From<FunctionCallError> for ApplyPatchHandlerError {
+    fn from(error: FunctionCallError) -> Self {
+        Self::FunctionCall(error)
+    }
+}
+
+impl From<ApplyPatchPreparedReviewStop> for ApplyPatchHandlerError {
+    fn from(stop: ApplyPatchPreparedReviewStop) -> Self {
+        Self::PreparedReview(stop)
+    }
+}
+
+impl ApplyPatchHandlerError {
+    fn into_parts(self) -> (FunctionCallError, ToolCallOutcome) {
+        match self {
+            Self::FunctionCall(error) => (
+                error,
+                ToolCallOutcome::Failed {
+                    handler_executed: true,
+                },
+            ),
+            Self::PreparedReview(stop) => {
+                let outcome = stop.outcome();
+                (
+                    FunctionCallError::RespondToModel(stop.model_feedback()),
+                    ToolCallOutcome::ApplyPatchPreparedReviewStopped { outcome },
+                )
+            }
+        }
+    }
+
+    fn into_function_call_error(self) -> FunctionCallError {
+        self.into_parts().0
+    }
 }
 
 impl ApplyPatchHandler {
@@ -358,7 +403,11 @@ impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
-        Box::pin(self.handle_call(invocation))
+        Box::pin(async move {
+            self.handle_call(invocation)
+                .await
+                .map_err(ApplyPatchHandlerError::into_function_call_error)
+        })
     }
 }
 
@@ -366,7 +415,7 @@ impl ApplyPatchHandler {
     async fn handle_call(
         &self,
         invocation: ToolInvocation,
-    ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
+    ) -> Result<Box<dyn crate::tools::context::ToolOutput>, ApplyPatchHandlerError> {
         let ToolInvocation {
             session,
             turn,
@@ -382,14 +431,16 @@ impl ApplyPatchHandler {
         let ToolPayload::Custom { input: patch_input } = payload else {
             return Err(FunctionCallError::RespondToModel(
                 "apply_patch handler received unsupported payload".to_string(),
-            ));
+            )
+            .into());
         };
         let args = match codex_apply_patch::parse_patch(&patch_input) {
             Ok(args) => args,
             Err(parse_error) => {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "apply_patch verification failed: {parse_error}"
-                )));
+                ))
+                .into());
             }
         };
         let selected_environment_id =
@@ -403,7 +454,8 @@ impl ApplyPatchHandler {
         else {
             return Err(FunctionCallError::RespondToModel(
                 "apply_patch is unavailable in this session".to_string(),
-            ));
+            )
+            .into());
         };
         let fs = turn_environment.environment.get_filesystem();
         let sandbox = turn_environment.sandbox_context(/*additional_permissions*/ None);
@@ -437,24 +489,42 @@ impl ApplyPatchHandler {
             codex_apply_patch::MaybeApplyPatchVerified::CorrectnessError(parse_error) => {
                 Err(FunctionCallError::RespondToModel(format!(
                     "apply_patch verification failed: {parse_error}"
-                )))
+                ))
+                .into())
             }
             codex_apply_patch::MaybeApplyPatchVerified::ShellParseError(error) => {
                 tracing::trace!("Failed to parse apply_patch input, {error:?}");
                 Err(FunctionCallError::RespondToModel(
                     "apply_patch handler received invalid patch input".to_string(),
-                ))
+                )
+                .into())
             }
             codex_apply_patch::MaybeApplyPatchVerified::NotApplyPatch => {
                 Err(FunctionCallError::RespondToModel(
                     "apply_patch handler received non-apply_patch input".to_string(),
-                ))
+                )
+                .into())
             }
         }
     }
 }
 
 impl CoreToolRuntime for ApplyPatchHandler {
+    fn handle_with_lifecycle(
+        &self,
+        invocation: ToolInvocation,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<Box<dyn crate::tools::context::ToolOutput>, CoreToolFailure>,
+    > {
+        Box::pin(async move {
+            self.handle_call(invocation).await.map_err(|error| {
+                let (error, lifecycle_outcome) = error.into_parts();
+                CoreToolFailure::new(error, lifecycle_outcome)
+            })
+        })
+    }
+
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         matches!(payload, ToolPayload::Custom { .. })
     }
@@ -535,8 +605,9 @@ pub(crate) async fn intercept_apply_patch(
                 call_id: call_id.to_string(),
                 tool_name: ToolName::plain(tool_name),
             };
-            let content =
-                execute_verified_patch(changes, cwd, turn_environment, tracker, tool_ctx).await?;
+            let content = execute_verified_patch(changes, cwd, turn_environment, tracker, tool_ctx)
+                .await
+                .map_err(ApplyPatchHandlerError::into_function_call_error)?;
             Ok(Some(FunctionToolOutput::from_text(content, Some(true))))
         }
         codex_apply_patch::MaybeApplyPatchVerified::CorrectnessError(parse_error) => {
@@ -558,7 +629,7 @@ async fn execute_verified_patch(
     turn_environment: TurnEnvironment,
     tracker: Option<&SharedTurnDiffTracker>,
     tool_ctx: ToolCtx,
-) -> Result<String, FunctionCallError> {
+) -> Result<String, ApplyPatchHandlerError> {
     let (file_paths, effective_additional_permissions, file_system_sandbox_policy) =
         effective_patch_permissions(tool_ctx.session.as_ref(), &turn_environment, &action, cwd)
             .await
@@ -569,6 +640,17 @@ async fn execute_verified_patch(
         &file_system_sandbox_policy,
         action,
     )?;
+    review_prepared_apply_patch(
+        &tool_ctx,
+        &turn_environment,
+        &apply.action,
+        &apply.exec_approval_requirement,
+        effective_additional_permissions
+            .additional_permissions
+            .as_ref(),
+        effective_additional_permissions.permissions_preapproved,
+    )
+    .await?;
     let changes = convert_apply_patch_to_protocol(&apply.action);
     let emitter = ToolEmitter::apply_patch_for_environment(
         changes.clone(),
@@ -608,7 +690,10 @@ async fn execute_verified_patch(
         &tool_ctx.call_id,
         tracker,
     );
-    emitter.finish(event_ctx, result, delta.as_ref()).await
+    emitter
+        .finish(event_ctx, result, delta.as_ref())
+        .await
+        .map_err(Into::into)
 }
 
 fn require_environment_id(

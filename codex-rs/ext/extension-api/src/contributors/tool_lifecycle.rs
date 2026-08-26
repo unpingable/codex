@@ -6,6 +6,7 @@ use codex_tools::ToolCallSource;
 use codex_tools::ToolName;
 use codex_tools::ToolPayload;
 
+use crate::ApplyPatchPreparedReviewOutcome;
 use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
 use crate::ToolDispatchReviewOutcome;
@@ -27,6 +28,11 @@ pub enum ToolCallOutcome {
     DispatchReviewStopped {
         /// Semantic outcome from the dispatch-review boundary.
         outcome: ToolDispatchReviewOutcome,
+    },
+    /// Prepared `apply_patch` review stopped the action before approval or effect.
+    ApplyPatchPreparedReviewStopped {
+        /// Semantic outcome from the prepared-patch review boundary.
+        outcome: ApplyPatchPreparedReviewOutcome,
     },
     /// The tool did not produce a normal output.
     Failed {

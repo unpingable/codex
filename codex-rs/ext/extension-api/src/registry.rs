@@ -2,6 +2,10 @@ use std::sync::Arc;
 
 use codex_protocol::protocol::ReviewDecision;
 
+use crate::ApplyPatchPreparedReviewContributor;
+use crate::ApplyPatchPreparedReviewDecision;
+use crate::ApplyPatchPreparedReviewError;
+use crate::ApplyPatchPreparedReviewInput;
 use crate::ApprovalAssessment;
 use crate::ApprovalReviewContributor;
 use crate::ApprovalReviewError;
@@ -42,6 +46,7 @@ impl<C: Sync> Default for ExtensionRegistryBuilder<C> {
                 token_usage_contributors: Vec::new(),
                 skill_invocation_contributors: Vec::new(),
                 approval_review_contributors: Vec::new(),
+                apply_patch_prepared_review_contributors: Vec::new(),
                 context_contributors: Vec::new(),
                 mcp_server_contributors: Vec::new(),
                 turn_input_contributors: Vec::new(),
@@ -75,6 +80,16 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
     /// Registers one approval-review contributor.
     pub fn approval_review_contributor(&mut self, contributor: Arc<dyn ApprovalReviewContributor>) {
         self.registry.approval_review_contributors.push(contributor);
+    }
+
+    /// Registers one independent prepared `apply_patch` reviewer.
+    pub fn apply_patch_prepared_review_contributor(
+        &mut self,
+        contributor: Arc<dyn ApplyPatchPreparedReviewContributor>,
+    ) {
+        self.registry
+            .apply_patch_prepared_review_contributors
+            .push(contributor);
     }
 
     /// Registers one thread-lifecycle contributor.
@@ -174,6 +189,7 @@ pub struct ExtensionRegistry<C: Sync> {
     tool_lifecycle_contributors: Vec<Arc<dyn ToolLifecycleContributor>>,
     turn_item_contributors: Vec<Arc<dyn TurnItemContributor>>,
     approval_review_contributors: Vec<Arc<dyn ApprovalReviewContributor>>,
+    apply_patch_prepared_review_contributors: Vec<Arc<dyn ApplyPatchPreparedReviewContributor>>,
 }
 
 impl<C: Sync> ExtensionRegistry<C> {
@@ -300,6 +316,31 @@ impl<C: Sync> ExtensionRegistry<C> {
     /// Whether dispatch-review envelope construction is needed.
     pub fn has_tool_dispatch_review_contributors(&self) -> bool {
         !self.tool_dispatch_review_contributors.is_empty()
+    }
+
+    /// Runs prepared-patch reviewers in order until one stops the action.
+    ///
+    /// All contributors must return `Continue` for native approval and
+    /// execution to proceed. An empty reviewer set preserves existing behavior.
+    pub async fn review_prepared_apply_patch(
+        &self,
+        input: &ApplyPatchPreparedReviewInput<'_>,
+    ) -> Result<ApplyPatchPreparedReviewDecision, ApplyPatchPreparedReviewError> {
+        for contributor in &self.apply_patch_prepared_review_contributors {
+            let decision = contributor.review(input).await?;
+            match decision {
+                ApplyPatchPreparedReviewDecision::Continue => {}
+                ApplyPatchPreparedReviewDecision::Refuse { .. }
+                | ApplyPatchPreparedReviewDecision::Indeterminate { .. } => return Ok(decision),
+            }
+        }
+
+        Ok(ApplyPatchPreparedReviewDecision::Continue)
+    }
+
+    /// Whether prepared-patch review envelope construction is needed.
+    pub fn has_apply_patch_prepared_review_contributors(&self) -> bool {
+        !self.apply_patch_prepared_review_contributors.is_empty()
     }
 
     /// Returns the registered tool-lifecycle contributors.

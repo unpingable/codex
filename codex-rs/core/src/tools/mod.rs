@@ -1,3 +1,4 @@
+mod apply_patch_review;
 mod approvals;
 pub(crate) mod code_mode;
 pub(crate) mod context;

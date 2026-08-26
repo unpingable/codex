@@ -12,6 +12,7 @@ use codex_tools::ToolExecutor;
 use crate::ExtensionData;
 use crate::ExtensionMetrics;
 
+mod apply_patch_prepared_review;
 mod approval_review;
 mod context;
 mod mcp;
@@ -24,6 +25,15 @@ mod turn_input;
 mod turn_lifecycle;
 mod world_state;
 
+pub use apply_patch_prepared_review::ApplyPatchPreparedAction;
+pub use apply_patch_prepared_review::ApplyPatchPreparedApprovalRequirement;
+pub use apply_patch_prepared_review::ApplyPatchPreparedChange;
+pub use apply_patch_prepared_review::ApplyPatchPreparedReviewDecision;
+pub use apply_patch_prepared_review::ApplyPatchPreparedReviewError;
+pub use apply_patch_prepared_review::ApplyPatchPreparedReviewFuture;
+pub use apply_patch_prepared_review::ApplyPatchPreparedReviewInput;
+pub use apply_patch_prepared_review::ApplyPatchPreparedReviewOutcome;
+pub use apply_patch_prepared_review::ApplyPatchPreparedUpdateMode;
 pub use approval_review::ApprovalAssessment;
 pub use approval_review::ApprovalReviewError;
 pub use approval_review::ApprovalReviewInput;
@@ -333,6 +343,20 @@ pub trait ToolDispatchReviewContributor: Send + Sync {
     /// Reviews one finalized generic invocation without rewriting it.
     fn review<'a>(&'a self, input: &'a ToolDispatchReviewInput<'a>)
     -> ToolDispatchReviewFuture<'a>;
+}
+
+/// Independent decision boundary for one verified `apply_patch` action.
+///
+/// Implementations review the tool-family semantics established during patch
+/// preparation. `Continue` permits entry into ordinary Codex approval and
+/// execution; it does not grant approval. Any other decision, including an
+/// infrastructure failure, stops the prepared patch fail-closed.
+pub trait ApplyPatchPreparedReviewContributor: Send + Sync {
+    /// Reviews one prepared patch without rewriting it.
+    fn review<'a>(
+        &'a self,
+        input: &'a ApplyPatchPreparedReviewInput<'a>,
+    ) -> ApplyPatchPreparedReviewFuture<'a>;
 }
 
 /// Contributor for host-owned tool lifecycle gates.
