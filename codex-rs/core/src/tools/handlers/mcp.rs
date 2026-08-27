@@ -17,11 +17,14 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::flat_tool_name;
 use crate::tools::hook_names::HookToolName;
+use crate::tools::mcp_prepared_review::McpPreparedReviewStop;
+use crate::tools::registry::CoreToolFailure;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::PostToolUsePayload;
 use crate::tools::registry::PreToolUsePayload;
 use crate::tools::registry::ToolExecutor;
 use crate::tools::registry::ToolTelemetryTags;
+use codex_extension_api::ToolCallOutcome;
 use codex_mcp::ToolInfo;
 use codex_protocol::mcp::is_node_repl_backed_server;
 use codex_protocol::user_input::UserInput;
@@ -113,6 +116,37 @@ fn ensure_mcp_prefix(name: &str) -> String {
     }
 }
 
+pub(crate) enum McpHandlerError {
+    FunctionCall(FunctionCallError),
+    PreparedReview(McpPreparedReviewStop),
+}
+
+impl From<FunctionCallError> for McpHandlerError {
+    fn from(error: FunctionCallError) -> Self {
+        Self::FunctionCall(error)
+    }
+}
+
+impl McpHandlerError {
+    fn into_parts(self) -> (FunctionCallError, ToolCallOutcome) {
+        match self {
+            Self::FunctionCall(error) => (
+                error,
+                ToolCallOutcome::Failed {
+                    handler_executed: true,
+                },
+            ),
+            Self::PreparedReview(stop) => {
+                let outcome = stop.outcome();
+                (
+                    FunctionCallError::RespondToModel(stop.model_feedback()),
+                    ToolCallOutcome::McpPreparedReviewStopped { outcome },
+                )
+            }
+        }
+    }
+}
+
 impl ToolExecutor<ToolInvocation> for McpHandler {
     fn tool_name(&self) -> ToolName {
         self.tool_info.canonical_tool_name()
@@ -162,7 +196,11 @@ impl ToolExecutor<ToolInvocation> for McpHandler {
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
-        Box::pin(self.handle_call(invocation))
+        Box::pin(async move {
+            self.handle_call(invocation)
+                .await
+                .map_err(|error| error.into_parts().0)
+        })
     }
 }
 
@@ -170,7 +208,7 @@ impl McpHandler {
     async fn handle_call(
         &self,
         invocation: ToolInvocation,
-    ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
+    ) -> Result<Box<dyn crate::tools::context::ToolOutput>, McpHandlerError> {
         let originating_item_id = invocation.originating_item_id().await;
         let ToolInvocation {
             session,
@@ -188,7 +226,8 @@ impl McpHandler {
             _ => {
                 return Err(FunctionCallError::RespondToModel(
                     "mcp handler received unsupported payload".to_string(),
-                ));
+                )
+                .into());
             }
         };
 
@@ -204,7 +243,8 @@ impl McpHandler {
             tool_name,
             payload,
         )
-        .await;
+        .await
+        .map_err(McpHandlerError::PreparedReview)?;
 
         Ok(boxed_tool_output(McpToolOutput {
             result: result.result,
@@ -217,6 +257,18 @@ impl McpHandler {
 }
 
 impl CoreToolRuntime for McpHandler {
+    fn handle_with_lifecycle(
+        &self,
+        invocation: ToolInvocation,
+    ) -> BoxFuture<'_, Result<Box<dyn crate::tools::context::ToolOutput>, CoreToolFailure>> {
+        Box::pin(async move {
+            self.handle_call(invocation).await.map_err(|error| {
+                let (error, lifecycle_outcome) = error.into_parts();
+                CoreToolFailure::new(error, lifecycle_outcome)
+            })
+        })
+    }
+
     fn immutable_spec(&self) -> Option<&Arc<ToolSpec>> {
         Some(&self.spec)
     }

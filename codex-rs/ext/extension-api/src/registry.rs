@@ -15,6 +15,10 @@ use crate::ContextContributor;
 use crate::ExtensionData;
 use crate::ExtensionEventSink;
 use crate::ExtensionMetrics;
+use crate::McpPreparedReviewContributor;
+use crate::McpPreparedReviewDecision;
+use crate::McpPreparedReviewError;
+use crate::McpPreparedReviewInput;
 use crate::McpServerContributor;
 use crate::NoopExtensionEventSink;
 use crate::SkillInvocationContributor;
@@ -47,6 +51,7 @@ impl<C: Sync> Default for ExtensionRegistryBuilder<C> {
                 skill_invocation_contributors: Vec::new(),
                 approval_review_contributors: Vec::new(),
                 apply_patch_prepared_review_contributors: Vec::new(),
+                mcp_prepared_review_contributors: Vec::new(),
                 context_contributors: Vec::new(),
                 mcp_server_contributors: Vec::new(),
                 turn_input_contributors: Vec::new(),
@@ -89,6 +94,16 @@ impl<C: Sync> ExtensionRegistryBuilder<C> {
     ) {
         self.registry
             .apply_patch_prepared_review_contributors
+            .push(contributor);
+    }
+
+    /// Registers one independent prepared MCP-call reviewer.
+    pub fn mcp_prepared_review_contributor(
+        &mut self,
+        contributor: Arc<dyn McpPreparedReviewContributor>,
+    ) {
+        self.registry
+            .mcp_prepared_review_contributors
             .push(contributor);
     }
 
@@ -190,6 +205,7 @@ pub struct ExtensionRegistry<C: Sync> {
     turn_item_contributors: Vec<Arc<dyn TurnItemContributor>>,
     approval_review_contributors: Vec<Arc<dyn ApprovalReviewContributor>>,
     apply_patch_prepared_review_contributors: Vec<Arc<dyn ApplyPatchPreparedReviewContributor>>,
+    mcp_prepared_review_contributors: Vec<Arc<dyn McpPreparedReviewContributor>>,
 }
 
 impl<C: Sync> ExtensionRegistry<C> {
@@ -341,6 +357,31 @@ impl<C: Sync> ExtensionRegistry<C> {
     /// Whether prepared-patch review envelope construction is needed.
     pub fn has_apply_patch_prepared_review_contributors(&self) -> bool {
         !self.apply_patch_prepared_review_contributors.is_empty()
+    }
+
+    /// Runs prepared-MCP-call reviewers in order until one stops the call.
+    ///
+    /// All contributors must return `Continue` for native approval and
+    /// transport to proceed. An empty reviewer set preserves existing behavior.
+    pub async fn review_prepared_mcp_call(
+        &self,
+        input: &McpPreparedReviewInput<'_>,
+    ) -> Result<McpPreparedReviewDecision, McpPreparedReviewError> {
+        for contributor in &self.mcp_prepared_review_contributors {
+            let decision = contributor.review(input).await?;
+            match decision {
+                McpPreparedReviewDecision::Continue => {}
+                McpPreparedReviewDecision::Refuse { .. }
+                | McpPreparedReviewDecision::Indeterminate { .. } => return Ok(decision),
+            }
+        }
+
+        Ok(McpPreparedReviewDecision::Continue)
+    }
+
+    /// Whether prepared-MCP-call review envelope construction is needed.
+    pub fn has_mcp_prepared_review_contributors(&self) -> bool {
+        !self.mcp_prepared_review_contributors.is_empty()
     }
 
     /// Returns the registered tool-lifecycle contributors.

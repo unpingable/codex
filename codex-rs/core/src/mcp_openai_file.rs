@@ -265,6 +265,64 @@ async fn build_uploaded_argument_value(
     Ok(JsonValue::Object(payload))
 }
 
+/// Verifies that a hosted-file rewrite changed only declared file input
+/// fields and that every changed value carries the uploaded-file reference
+/// shape produced by [`build_uploaded_argument_value`].
+///
+/// This is the execution-time proof that the action transported after native
+/// approval cannot drift from the prepared action reviewed beforehand except
+/// at the declared `openai/fileParams` fields.
+pub(crate) fn openai_file_rewrite_stays_within_declared_scope(
+    reviewed: Option<&JsonValue>,
+    rewritten: Option<&JsonValue>,
+    declared_fields: &HashMap<String, Vec<String>>,
+) -> bool {
+    if reviewed == rewritten {
+        return true;
+    }
+    let (Some(reviewed), Some(rewritten)) = (reviewed, rewritten) else {
+        return false;
+    };
+    let (Some(reviewed), Some(rewritten)) = (reviewed.as_object(), rewritten.as_object()) else {
+        return false;
+    };
+    if reviewed.len() != rewritten.len() {
+        return false;
+    }
+    reviewed.iter().all(|(field, reviewed_value)| {
+        let Some(rewritten_value) = rewritten.get(field) else {
+            return false;
+        };
+        if reviewed_value == rewritten_value {
+            return true;
+        }
+        let Some(optional_fields) = declared_fields.get(field) else {
+            return false;
+        };
+        rewritten_value_is_uploaded_reference(rewritten_value, optional_fields)
+    })
+}
+
+fn rewritten_value_is_uploaded_reference(value: &JsonValue, optional_fields: &[String]) -> bool {
+    match value {
+        JsonValue::Object(payload) => {
+            payload.get("file_id").is_some_and(JsonValue::is_string)
+                && payload
+                    .get("download_url")
+                    .is_some_and(JsonValue::is_string)
+                && payload.keys().all(|key| {
+                    key == "file_id"
+                        || key == "download_url"
+                        || optional_fields.iter().any(|field| field == key)
+                })
+        }
+        JsonValue::Array(values) => values
+            .iter()
+            .all(|value| rewritten_value_is_uploaded_reference(value, optional_fields)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +344,111 @@ mod tests {
         };
         primary.selection.cwd = PathUri::from_abs_path(&cwd);
         primary.selection.workspace_roots.clear();
+    }
+
+    #[test]
+    fn rewrite_scope_allows_unchanged_arguments() {
+        let declared = HashMap::from([("file".to_string(), Vec::new())]);
+        let arguments = serde_json::json!({"file": "notes.txt", "title": "keep"});
+
+        assert!(openai_file_rewrite_stays_within_declared_scope(
+            Some(&arguments),
+            Some(&arguments),
+            &declared,
+        ));
+        assert!(openai_file_rewrite_stays_within_declared_scope(
+            None, None, &declared,
+        ));
+    }
+
+    #[test]
+    fn rewrite_scope_allows_declared_file_field_replacement() {
+        let declared = HashMap::from([(
+            "file".to_string(),
+            vec!["mime_type".to_string(), "file_name".to_string()],
+        )]);
+        let reviewed = serde_json::json!({"file": "notes.txt", "title": "keep"});
+        let rewritten = serde_json::json!({
+            "file": {
+                "download_url": "https://example.invalid/download/file_123",
+                "file_id": "file_123",
+                "mime_type": "text/plain",
+                "file_name": "notes.txt",
+            },
+            "title": "keep",
+        });
+
+        assert!(openai_file_rewrite_stays_within_declared_scope(
+            Some(&reviewed),
+            Some(&rewritten),
+            &declared,
+        ));
+    }
+
+    #[test]
+    fn rewrite_scope_allows_declared_array_replacement() {
+        let declared = HashMap::from([("files".to_string(), Vec::new())]);
+        let reviewed = serde_json::json!({"files": ["one.csv", "two.csv"]});
+        let rewritten = serde_json::json!({
+            "files": [
+                {
+                    "download_url": "https://example.invalid/download/file_1",
+                    "file_id": "file_1",
+                },
+                {
+                    "download_url": "https://example.invalid/download/file_2",
+                    "file_id": "file_2",
+                },
+            ],
+        });
+
+        assert!(openai_file_rewrite_stays_within_declared_scope(
+            Some(&reviewed),
+            Some(&rewritten),
+            &declared,
+        ));
+    }
+
+    #[test]
+    fn rewrite_scope_rejects_undeclared_field_change() {
+        let declared = HashMap::from([("file".to_string(), Vec::new())]);
+        let reviewed = serde_json::json!({"file": "notes.txt", "title": "keep"});
+        let rewritten = serde_json::json!({
+            "file": {
+                "download_url": "https://example.invalid/download/file_123",
+                "file_id": "file_123",
+            },
+            "title": "changed",
+        });
+
+        assert!(!openai_file_rewrite_stays_within_declared_scope(
+            Some(&reviewed),
+            Some(&rewritten),
+            &declared,
+        ));
+    }
+
+    #[test]
+    fn rewrite_scope_rejects_malformed_declared_replacement() {
+        let declared = HashMap::from([("file".to_string(), Vec::new())]);
+        let reviewed = serde_json::json!({"file": "notes.txt"});
+
+        for rewritten in [
+            serde_json::json!({"file": {"file_id": "file_123"}}),
+            serde_json::json!({"file": {"download_url": "https://example.invalid/d", "file_id": 1}}),
+            serde_json::json!({"file": {
+                "download_url": "https://example.invalid/d",
+                "file_id": "file_123",
+                "unexpected": "field",
+            }}),
+            serde_json::json!({"file": "notes.txt", "extra": "field"}),
+        ] {
+            assert!(!openai_file_rewrite_stays_within_declared_scope(
+                Some(&reviewed),
+                Some(&rewritten),
+                &declared,
+            ));
+        }
     }
 
     #[tokio::test]

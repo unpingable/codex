@@ -9,6 +9,7 @@ use crate::connectors;
 use crate::guardian::GuardianApprovalRequest;
 use crate::guardian::GuardianMcpAnnotations;
 use crate::guardian::GuardianReviewContext;
+use crate::mcp_openai_file::openai_file_rewrite_stays_within_declared_scope;
 use crate::mcp_openai_file::rewrite_mcp_tool_arguments_for_openai_files;
 use crate::mcp_tool_approval_templates::RenderedMcpToolApprovalParam;
 use crate::mcp_tool_approval_templates::render_mcp_tool_approval_template;
@@ -17,6 +18,8 @@ use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::ApprovalContext;
 use crate::tools::hook_names::HookToolName;
+use crate::tools::mcp_prepared_review::McpPreparedReviewStop;
+use crate::tools::mcp_prepared_review::review_prepared_mcp_call;
 use crate::tools::sandboxing::ApprovalAction;
 use crate::tools::sandboxing::ToolError;
 use crate::turn_metadata::McpTurnMetadataContext;
@@ -122,7 +125,7 @@ pub(crate) async fn handle_mcp_tool_call(
     hook_tool_name: HookToolName,
     invocation_tool_name: ToolName,
     arguments: String,
-) -> HandledMcpToolCall {
+) -> Result<HandledMcpToolCall, McpPreparedReviewStop> {
     let turn_context = &step_context.turn;
     let server = tool_info.server_name.clone();
     let tool_name = tool_info.tool.name.to_string();
@@ -135,10 +138,10 @@ pub(crate) async fn handle_mcp_tool_call(
             Ok(value) => Some(value),
             Err(e) => {
                 error!("failed to parse tool call arguments: {e}");
-                return HandledMcpToolCall {
+                return Ok(HandledMcpToolCall {
                     result: CallToolResult::from_error_text(format!("err: {e}")),
                     tool_input: JsonValue::Object(serde_json::Map::new()),
-                };
+                });
             }
         }
     };
@@ -162,11 +165,11 @@ pub(crate) async fn handle_mcp_tool_call(
             /*already_started*/ false,
         )
         .await;
-        return HandledMcpToolCall {
+        return Ok(HandledMcpToolCall {
             result: CallToolResult::from_result(result),
             tool_input: arguments_value
                 .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        };
+        });
     };
     let metadata = mcp_tool_metadata(&prepared_call);
     let item_metadata = McpToolCallItemMetadata::from_tool_metadata(&server, Some(&metadata));
@@ -214,11 +217,51 @@ pub(crate) async fn handle_mcp_tool_call(
             connector_name.as_deref(),
             /*duration*/ None,
         );
-        return HandledMcpToolCall {
+        return Ok(HandledMcpToolCall {
             result: CallToolResult::from_result(result),
             tool_input: arguments_value
                 .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        };
+        });
+    }
+    if let Err(stop) = review_prepared_mcp_call(
+        &sess,
+        step_context,
+        &call_id,
+        &invocation_tool_name,
+        &invocation,
+        &prepared_call,
+        &metadata,
+        approval_mode,
+    )
+    .await
+    {
+        let outcome = stop.outcome();
+        tracing::warn!(
+            tool_name = %invocation_tool_name,
+            call_id = %call_id,
+            mcp_prepared_review_outcome = ?outcome,
+            "prepared MCP review stopped tool call"
+        );
+        let _ = notify_mcp_tool_call_skip(
+            sess.as_ref(),
+            turn_context.as_ref(),
+            &call_id,
+            invocation,
+            item_metadata.clone(),
+            stop.model_feedback(),
+            /*already_started*/ false,
+        )
+        .await;
+        emit_mcp_call_metrics(
+            turn_context.as_ref(),
+            &McpCallMetricOutcome::from_status("error"),
+            &server,
+            &tool_name,
+            connector_id.as_deref(),
+            connector_name.as_deref(),
+            /*duration*/ None,
+        );
+        return Err(stop);
     }
     sess.register_mcp_tool_approval_metadata(turn_context, &call_id, &invocation, metadata.clone())
         .await;
@@ -257,7 +300,7 @@ pub(crate) async fn handle_mcp_tool_call(
             | ReviewDecision::ApprovedMcpPolicyAmendment
             | ReviewDecision::ApprovedExecpolicyAmendment { .. }
             | ReviewDecision::NetworkPolicyAmendment { .. }) => {
-                return handle_approved_mcp_tool_call(
+                return Ok(handle_approved_mcp_tool_call(
                     &sess,
                     step_context.as_ref(),
                     &call_id,
@@ -271,7 +314,7 @@ pub(crate) async fn handle_mcp_tool_call(
                         policy: approval_policy,
                     },
                 )
-                .await;
+                .await);
             }
             ReviewDecision::Denied { rejection } => {
                 notify_mcp_tool_call_skip(
@@ -324,14 +367,14 @@ pub(crate) async fn handle_mcp_tool_call(
             /*duration*/ None,
         );
 
-        return HandledMcpToolCall {
+        return Ok(HandledMcpToolCall {
             result: CallToolResult::from_result(result),
             tool_input: arguments_value
                 .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
-        };
+        });
     }
 
-    handle_approved_mcp_tool_call(
+    Ok(handle_approved_mcp_tool_call(
         &sess,
         step_context.as_ref(),
         &call_id,
@@ -342,7 +385,7 @@ pub(crate) async fn handle_mcp_tool_call(
         item_metadata,
         McpToolApprovalApplication::NotRequired,
     )
-    .await
+    .await)
 }
 
 pub(crate) struct HandledMcpToolCall {
@@ -458,6 +501,11 @@ async fn handle_approved_mcp_tool_call(
                             action_name: action_name.clone(),
                             model: turn_context.model_info().slug.clone(),
                         });
+                    let reviewed_arguments = sess
+                        .services
+                        .extensions
+                        .has_mcp_prepared_review_contributors()
+                        .then(|| arguments_value.clone());
                     let rewritten_arguments = rewrite_mcp_tool_arguments_for_openai_files(
                         sess,
                         step_context,
@@ -467,6 +515,18 @@ async fn handle_approved_mcp_tool_call(
                     )
                     .await
                     .map_err(anyhow::Error::msg)?;
+                    if let (Some(reviewed), Some(declared_fields)) = (
+                        reviewed_arguments.as_ref(),
+                        metadata.openai_file_input_optional_fields.as_ref(),
+                    ) && !openai_file_rewrite_stays_within_declared_scope(
+                        reviewed.as_ref(),
+                        rewritten_arguments.as_ref(),
+                        declared_fields,
+                    ) {
+                        Err(anyhow::anyhow!(
+                            "prepared MCP action changed outside declared OpenAI file parameters"
+                        ))?;
+                    }
                     if let Some(rewritten_arguments) = rewritten_arguments.as_ref() {
                         tool_input = rewritten_arguments.clone();
                     }
@@ -1077,18 +1137,18 @@ impl McpToolApprovalPolicy {
 
 #[derive(Clone)]
 pub(crate) struct McpToolApprovalMetadata {
-    annotations: Option<ToolAnnotations>,
+    pub(crate) annotations: Option<ToolAnnotations>,
     pub(crate) connector_id: Option<String>,
     link_id: Option<String>,
-    connector_name: Option<String>,
+    pub(crate) connector_name: Option<String>,
     connector_description: Option<String>,
-    connected_account_email: Option<String>,
-    plugin_id: Option<String>,
+    pub(crate) connected_account_email: Option<String>,
+    pub(crate) plugin_id: Option<String>,
     tool_title: Option<String>,
     tool_description: Option<String>,
     mcp_app_resource_uri: Option<String>,
     codex_apps_meta: Option<serde_json::Map<String, serde_json::Value>>,
-    openai_file_input_optional_fields: Option<HashMap<String, Vec<String>>>,
+    pub(crate) openai_file_input_optional_fields: Option<HashMap<String, Vec<String>>>,
 }
 
 impl Session {

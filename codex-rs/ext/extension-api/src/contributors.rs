@@ -16,6 +16,7 @@ mod apply_patch_prepared_review;
 mod approval_review;
 mod context;
 mod mcp;
+mod mcp_prepared_review;
 mod prompt;
 mod skill_invocation;
 mod thread_lifecycle;
@@ -42,6 +43,13 @@ pub use mcp::McpServerContribution;
 pub use mcp::McpServerContributionContext;
 pub use mcp::SelectedPluginIdentity;
 pub use mcp::SelectedPluginSnapshot;
+pub use mcp_prepared_review::McpPreparedAction;
+pub use mcp_prepared_review::McpPreparedReviewDecision;
+pub use mcp_prepared_review::McpPreparedReviewError;
+pub use mcp_prepared_review::McpPreparedReviewFuture;
+pub use mcp_prepared_review::McpPreparedReviewInput;
+pub use mcp_prepared_review::McpPreparedReviewOutcome;
+pub use mcp_prepared_review::McpPreparedToolAnnotations;
 pub use prompt::PromptFragment;
 pub use prompt::PromptSlot;
 pub use skill_invocation::SkillInvocationInput;
@@ -358,6 +366,18 @@ pub trait ApplyPatchPreparedReviewContributor: Send + Sync {
         &'a self,
         input: &'a ApplyPatchPreparedReviewInput<'a>,
     ) -> ApplyPatchPreparedReviewFuture<'a>;
+}
+
+/// Independent decision boundary for one prepared MCP tool call.
+///
+/// Implementations review the effective server, tool, and arguments
+/// established during MCP call preparation. `Continue` permits entry into
+/// ordinary Codex approval and execution; it does not grant approval. Any
+/// other decision, including an infrastructure failure, stops the prepared
+/// call fail-closed before transport.
+pub trait McpPreparedReviewContributor: Send + Sync {
+    /// Reviews one prepared MCP tool call without rewriting it.
+    fn review<'a>(&'a self, input: &'a McpPreparedReviewInput<'a>) -> McpPreparedReviewFuture<'a>;
 }
 
 /// Contributor for host-owned tool lifecycle gates.

@@ -497,6 +497,7 @@ fn tool_attempt_counts_for_goal_progress(outcome: ToolCallOutcome) -> bool {
         ToolCallOutcome::Blocked
         | ToolCallOutcome::DispatchReviewStopped { .. }
         | ToolCallOutcome::ApplyPatchPreparedReviewStopped { .. }
+        | ToolCallOutcome::McpPreparedReviewStopped { .. }
         | ToolCallOutcome::ApplyPatchExecutionStopped { .. }
         | ToolCallOutcome::Failed {
             handler_executed: false,

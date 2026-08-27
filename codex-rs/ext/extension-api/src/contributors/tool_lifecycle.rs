@@ -9,6 +9,7 @@ use codex_tools::ToolPayload;
 use crate::ApplyPatchPreparedReviewOutcome;
 use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
+use crate::McpPreparedReviewOutcome;
 use crate::ToolDispatchReviewOutcome;
 
 /// Typed execution-time stop for strong `apply_patch` Add operations.
@@ -51,6 +52,11 @@ pub enum ToolCallOutcome {
     ApplyPatchExecutionStopped {
         /// Semantic execution outcome, separate from review and approval.
         outcome: ApplyPatchExecutionOutcome,
+    },
+    /// Prepared MCP review stopped the call before approval or transport.
+    McpPreparedReviewStopped {
+        /// Semantic outcome from the prepared-MCP review boundary.
+        outcome: McpPreparedReviewOutcome,
     },
     /// The tool did not produce a normal output.
     Failed {
