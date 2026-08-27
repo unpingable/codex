@@ -38,6 +38,9 @@ impl ExecServerRuntimePaths {
 
     #[cfg(target_os = "linux")]
     pub(crate) fn atomic_publication_helper(&self) -> Option<AbsolutePathBuf> {
+        if let Some(helper) = std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER") {
+            return AbsolutePathBuf::from_absolute_path(PathBuf::from(helper)).ok();
+        }
         let parent = self.codex_self_exe.as_path().parent()?;
         AbsolutePathBuf::from_absolute_path(
             parent.join(codex_linux_atomic_publication_helper::HELPER_BINARY_NAME),

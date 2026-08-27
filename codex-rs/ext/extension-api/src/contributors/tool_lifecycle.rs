@@ -11,13 +11,17 @@ use crate::ConversationHistorySnapshot;
 use crate::ExtensionData;
 use crate::ToolDispatchReviewOutcome;
 
-/// Typed execution-time stop for exact-absence `apply_patch` Add operations.
+/// Typed execution-time stop for strong `apply_patch` Add operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApplyPatchExecutionOutcome {
-    /// The Add target was occupied at the backend's atomic creation boundary.
+    /// The Add target was occupied at the backend's atomic publication boundary.
     ExpectedStateMismatch,
-    /// The selected filesystem cannot enforce exact-absence creation.
+    /// The selected filesystem cannot enforce complete-file atomic publication.
     Unsupported,
+    /// The backend knows the Add target publication did not occur.
+    NoMutationFailure,
+    /// Publication may have occurred, but the backend could not establish the outcome.
+    OutcomeUnknown,
 }
 
 /// Future returned by one tool-lifecycle callback.

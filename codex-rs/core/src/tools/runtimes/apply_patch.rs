@@ -208,8 +208,15 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
                     codex_apply_patch::ApplyPatchError::ExpectedStateMismatch(_) => {
                         Some(codex_extension_api::ApplyPatchExecutionOutcome::ExpectedStateMismatch)
                     }
-                    codex_apply_patch::ApplyPatchError::ExactAbsenceCreationUnsupported(_) => {
+                    codex_apply_patch::ApplyPatchError::ExactAbsenceCreationUnsupported(_)
+                    | codex_apply_patch::ApplyPatchError::PublishCompleteFileUnsupported(_) => {
                         Some(codex_extension_api::ApplyPatchExecutionOutcome::Unsupported)
+                    }
+                    codex_apply_patch::ApplyPatchError::NoMutationFailure { .. } => {
+                        Some(codex_extension_api::ApplyPatchExecutionOutcome::NoMutationFailure)
+                    }
+                    codex_apply_patch::ApplyPatchError::OutcomeUnknown { .. } => {
+                        Some(codex_extension_api::ApplyPatchExecutionOutcome::OutcomeUnknown)
                     }
                     _ => None,
                 };

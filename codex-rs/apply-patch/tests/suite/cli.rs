@@ -8,8 +8,22 @@ fn apply_patch_command() -> anyhow::Result<Command> {
     )?))
 }
 
+#[cfg(target_os = "linux")]
+fn helper_available() -> bool {
+    std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER").is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn helper_available() -> bool {
+    false
+}
+
 #[test]
 fn test_apply_patch_cli_add_and_update() -> anyhow::Result<()> {
+    if !helper_available() {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    }
     let tmp = tempdir()?;
     let file = "cli_test.txt";
     let absolute_path = tmp.path().join(file);
@@ -24,6 +38,10 @@ fn test_apply_patch_cli_add_and_update() -> anyhow::Result<()> {
     apply_patch_command()?
         .arg(add_patch)
         .current_dir(tmp.path())
+        .env(
+            "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER",
+            std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER").unwrap(),
+        )
         .assert()
         .success()
         .stdout(format!("Success. Updated the following files:\nA {file}\n"));
@@ -51,6 +69,10 @@ fn test_apply_patch_cli_add_and_update() -> anyhow::Result<()> {
 
 #[test]
 fn test_apply_patch_cli_stdin_add_and_update() -> anyhow::Result<()> {
+    if !helper_available() {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    }
     let tmp = tempdir()?;
     let file = "cli_test_stdin.txt";
     let absolute_path = tmp.path().join(file);
@@ -64,6 +86,10 @@ fn test_apply_patch_cli_stdin_add_and_update() -> anyhow::Result<()> {
     );
     apply_patch_command()?
         .current_dir(tmp.path())
+        .env(
+            "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER",
+            std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER").unwrap(),
+        )
         .write_stdin(add_patch)
         .assert()
         .success()

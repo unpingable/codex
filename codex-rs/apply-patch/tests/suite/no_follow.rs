@@ -3,15 +3,46 @@ use codex_apply_patch::MaybeApplyPatchVerified;
 use codex_apply_patch::apply_patch_with_options;
 use codex_apply_patch::parse_patch;
 use codex_apply_patch::verify_apply_patch_args;
+use codex_exec_server::ExecServerRuntimePaths;
+use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::LOCAL_FS;
+use codex_exec_server::LocalFileSystem;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+/// Returns a local filesystem backed by the qualified Linux atomic publication
+/// helper when it is available. The returned `TempDir` must be kept alive for
+/// the duration of the test so the hard-linked helper remains addressable.
+#[cfg(target_os = "linux")]
+fn local_fs_with_qualified_helper() -> Option<(TempDir, Arc<dyn ExecutorFileSystem>)> {
+    let helper = std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER")?;
+    let temp_dir = tempfile::tempdir().ok()?;
+    let helper_link = temp_dir
+        .path()
+        .join(codex_linux_atomic_publication_helper::HELPER_BINARY_NAME);
+    fs::hard_link(&helper, &helper_link).ok()?;
+    let runtime_paths =
+        ExecServerRuntimePaths::new(temp_dir.path().join("codex"), /*linux_sandbox*/ None).ok()?;
+    let fs = Arc::new(LocalFileSystem::with_runtime_paths(runtime_paths));
+    Some((temp_dir, fs))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn local_fs_with_qualified_helper() -> Option<(TempDir, Arc<dyn ExecutorFileSystem>)> {
+    None
+}
 
 #[tokio::test]
 async fn no_follow_rejects_leaf_and_ancestor_links_for_every_patch_operation() -> anyhow::Result<()>
 {
+    let Some((_temp_dir, fs)) = local_fs_with_qualified_helper() else {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    };
     for path in ["link.txt", "linked/victim.txt"] {
         for body in [
             format!("*** Add File: {path}\n+changed"),
@@ -44,7 +75,7 @@ async fn no_follow_rejects_leaf_and_ancestor_links_for_every_patch_operation() -
                 &PathUri::from_host_native_path(&work)?,
                 &mut Vec::new(),
                 &mut Vec::new(),
-                LOCAL_FS.as_ref(),
+                fs.as_ref(),
                 /*sandbox*/ None,
             )
             .await
@@ -111,6 +142,10 @@ async fn no_follow_rechecks_paths_after_verification() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn no_follow_applies_regular_files_and_default_still_follows_links() -> anyhow::Result<()> {
+    let Some((_temp_dir, fs)) = local_fs_with_qualified_helper() else {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    };
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let cwd = PathUri::from_host_native_path(&root)?;
@@ -124,7 +159,7 @@ async fn no_follow_applies_regular_files_and_default_still_follows_links() -> an
         &cwd,
         &mut Vec::new(),
         &mut Vec::new(),
-        LOCAL_FS.as_ref(),
+        fs.as_ref(),
         /*sandbox*/ None,
     )
     .await?;

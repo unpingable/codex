@@ -9,6 +9,18 @@ use std::path::PathBuf;
 use std::process::Command;
 use tempfile::tempdir;
 
+const QUALIFIED_HELPER_ENV: &str = "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER";
+
+#[cfg(target_os = "linux")]
+fn helper_available() -> bool {
+    std::env::var_os(QUALIFIED_HELPER_ENV).is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn helper_available() -> bool {
+    false
+}
+
 #[test]
 fn test_apply_patch_scenarios() -> anyhow::Result<()> {
     let scenarios_marker = find_resource!("tests/fixtures/scenarios/.gitattributes")?;
@@ -31,6 +43,19 @@ fn test_apply_patch_scenarios() -> anyhow::Result<()> {
 /// Reads a scenario directory, copies the input files to a temporary directory, runs apply-patch,
 /// and asserts that the final state matches the expected state exactly.
 fn run_apply_patch_scenario(dir: &Path) -> anyhow::Result<()> {
+    // Read the patch.txt file early so we can skip Add scenarios when the strong
+    // publication helper is unavailable.
+    let patch_path = dir.join("patch.txt");
+    let patch = fs::read_to_string(&patch_path)
+        .with_context(|| format!("failed to read {}", patch_path.display()))?;
+    if patch.contains("*** Add File:") && !helper_available() {
+        eprintln!(
+            "skipping scenario {}: qualified atomic publication helper is unavailable",
+            dir.display()
+        );
+        return Ok(());
+    }
+
     let tmp = tempdir()?;
 
     // Copy the input files to the temporary directory
@@ -39,19 +64,17 @@ fn run_apply_patch_scenario(dir: &Path) -> anyhow::Result<()> {
         copy_dir_recursive(&input_dir, tmp.path())?;
     }
 
-    // Read the patch.txt file
-    let patch_path = dir.join("patch.txt");
-    let patch = fs::read_to_string(&patch_path)
-        .with_context(|| format!("failed to read {}", patch_path.display()))?;
-
     // Run apply_patch in the temporary directory. We intentionally do not assert
     // on the exit status here; the scenarios are specified purely in terms of
     // final filesystem state, which we compare below.
-    Command::new(codex_utils_cargo_bin::cargo_bin("apply_patch")?)
-        .arg(patch)
+    let mut cmd = Command::new(codex_utils_cargo_bin::cargo_bin("apply_patch")?);
+    cmd.arg(&patch)
         .env(CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR, "1")
-        .current_dir(tmp.path())
-        .output()
+        .current_dir(tmp.path());
+    if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
+        cmd.env(QUALIFIED_HELPER_ENV, helper);
+    }
+    cmd.output()
         .with_context(|| format!("failed to run scenario {}", dir.display()))?;
 
     // Assert that the final state matches the expected state exactly

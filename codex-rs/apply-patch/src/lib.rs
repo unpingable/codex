@@ -13,10 +13,11 @@ use std::path::PathBuf;
 use anyhow::Context;
 use anyhow::Result;
 use codex_exec_server::CreateDirectoryOptions;
-use codex_exec_server::CreateFileIfAbsentOutcome;
 use codex_exec_server::ExecutorFileSystem;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
+use codex_exec_server::PublishCompleteFileIfAbsentOutcome;
+use codex_exec_server::PublishCompleteFileIfAbsentSupport;
 use codex_exec_server::ReadFileOptions;
 use codex_exec_server::RemoveOptions;
 use codex_exec_server::WriteFileOptions;
@@ -114,6 +115,15 @@ pub enum ApplyPatchError {
     /// The selected filesystem cannot atomically create an absent Add target.
     #[error("exact-absence Add is unsupported by the selected filesystem: {0}")]
     ExactAbsenceCreationUnsupported(PathUri),
+    /// The selected filesystem cannot publish a complete file at an absent Add target.
+    #[error("atomic complete-file publication is unsupported by the selected filesystem: {0}")]
+    PublishCompleteFileUnsupported(PathUri),
+    /// The backend knows the Add target publication did not occur.
+    #[error("Add target publication failed without mutation: {path}: {reason}")]
+    NoMutationFailure { path: PathUri, reason: String },
+    /// Publication may have occurred, but the backend could not establish the outcome.
+    #[error("Add target publication outcome is uncertain: {path}: {reason}")]
+    OutcomeUnknown { path: PathUri, reason: String },
     /// A raw patch body was provided without an explicit `apply_patch` invocation.
     #[error(
         "patch detected without explicit call to apply_patch. Rerun as [\"apply_patch\", \"<patch>\"]"
@@ -457,6 +467,21 @@ async fn apply_hunks_with_options(
                     ApplyPatchError::ExactAbsenceCreationUnsupported(path) => {
                         ApplyPatchError::ExactAbsenceCreationUnsupported(path.clone())
                     }
+                    ApplyPatchError::PublishCompleteFileUnsupported(path) => {
+                        ApplyPatchError::PublishCompleteFileUnsupported(path.clone())
+                    }
+                    ApplyPatchError::NoMutationFailure { path, reason } => {
+                        ApplyPatchError::NoMutationFailure {
+                            path: path.clone(),
+                            reason: reason.clone(),
+                        }
+                    }
+                    ApplyPatchError::OutcomeUnknown { path, reason } => {
+                        ApplyPatchError::OutcomeUnknown {
+                            path: path.clone(),
+                            reason: reason.clone(),
+                        }
+                    }
                     _ => ApplyPatchError::IoError(IoError {
                         context: msg,
                         source: std::io::Error::other(error),
@@ -526,7 +551,25 @@ async fn apply_hunks_to_files(
         let path_uri = hunk.resolve_path(cwd)?;
         match hunk {
             Hunk::AddFile { contents, .. } => {
-                let outcome = match create_file_if_absent_with_missing_parent_retry(
+                match fs
+                    .publish_complete_file_if_absent_support(
+                        WriteFileOptions { follow_symlinks },
+                        sandbox,
+                    )
+                    .await
+                {
+                    Ok(PublishCompleteFileIfAbsentSupport::Unsupported) => {
+                        return Err(
+                            ApplyPatchError::PublishCompleteFileUnsupported(path_uri).into()
+                        );
+                    }
+                    Ok(PublishCompleteFileIfAbsentSupport::Supported) => {}
+                    Err(error) => {
+                        delta.exact = false;
+                        return Err(error.into());
+                    }
+                }
+                let outcome = match publish_complete_file_if_absent_with_missing_parent_retry(
                     fs,
                     &path_uri,
                     contents.clone().into_bytes(),
@@ -542,14 +585,29 @@ async fn apply_hunks_to_files(
                     }
                 };
                 match outcome {
-                    CreateFileIfAbsentOutcome::Applied => {}
-                    CreateFileIfAbsentOutcome::ExpectedStateMismatch => {
+                    PublishCompleteFileIfAbsentOutcome::Applied => {}
+                    PublishCompleteFileIfAbsentOutcome::ExpectedStateMismatch => {
                         return Err(ApplyPatchError::ExpectedStateMismatch(path_uri).into());
                     }
-                    CreateFileIfAbsentOutcome::Unsupported => {
+                    PublishCompleteFileIfAbsentOutcome::Unsupported => {
                         return Err(
-                            ApplyPatchError::ExactAbsenceCreationUnsupported(path_uri).into()
+                            ApplyPatchError::PublishCompleteFileUnsupported(path_uri).into()
                         );
+                    }
+                    PublishCompleteFileIfAbsentOutcome::NoMutationFailure { reason } => {
+                        return Err(ApplyPatchError::NoMutationFailure {
+                            path: path_uri,
+                            reason: reason.message,
+                        }
+                        .into());
+                    }
+                    PublishCompleteFileIfAbsentOutcome::OutcomeUnknown { reason } => {
+                        delta.exact = false;
+                        return Err(ApplyPatchError::OutcomeUnknown {
+                            path: path_uri,
+                            reason: reason.message,
+                        }
+                        .into());
                     }
                 }
                 delta.changes.push(AppliedPatchChange {
@@ -885,15 +943,15 @@ async fn write_file_with_missing_parent_retry(
     }
 }
 
-async fn create_file_if_absent_with_missing_parent_retry(
+async fn publish_complete_file_if_absent_with_missing_parent_retry(
     fs: &dyn ExecutorFileSystem,
     path: &PathUri,
     contents: Vec<u8>,
     follow_symlinks: bool,
     sandbox: Option<&FileSystemSandboxContext>,
-) -> anyhow::Result<CreateFileIfAbsentOutcome> {
+) -> anyhow::Result<PublishCompleteFileIfAbsentOutcome> {
     match fs
-        .create_file_if_absent(
+        .publish_complete_file_if_absent(
             path,
             contents.clone(),
             WriteFileOptions { follow_symlinks },
@@ -920,7 +978,7 @@ async fn create_file_if_absent_with_missing_parent_retry(
                     )
                 })?;
             }
-            fs.create_file_if_absent(
+            fs.publish_complete_file_if_absent(
                 path,
                 contents,
                 WriteFileOptions { follow_symlinks },
@@ -929,14 +987,14 @@ async fn create_file_if_absent_with_missing_parent_retry(
             .await
             .with_context(|| {
                 format!(
-                    "Failed to create file {}",
+                    "Failed to publish complete file {}",
                     path.inferred_native_path_string()
                 )
             })
         }
         Err(error) => Err(error).with_context(|| {
             format!(
-                "Failed to create file {}",
+                "Failed to publish complete file {}",
                 path.inferred_native_path_string()
             )
         }),
@@ -965,9 +1023,13 @@ pub fn print_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codex_exec_server::ExecServerRuntimePaths;
     use codex_exec_server::LOCAL_FS;
+    use codex_exec_server::LocalFileSystem;
     use pretty_assertions::assert_eq;
     use std::fs;
+    use std::sync::Arc;
+    use tempfile::TempDir;
     use tempfile::tempdir;
 
     /// Helper to construct a patch with the given body.
@@ -975,8 +1037,35 @@ mod tests {
         format!("*** Begin Patch\n{body}\n*** End Patch")
     }
 
+    /// Returns a local filesystem backed by the qualified Linux atomic publication
+    /// helper when it is available. The returned `TempDir` must be kept alive for
+    /// the duration of the test so the hard-linked helper remains addressable.
+    #[cfg(target_os = "linux")]
+    fn local_fs_with_qualified_helper() -> Option<(TempDir, Arc<dyn ExecutorFileSystem>)> {
+        let helper = std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER")?;
+        let temp_dir = tempdir().ok()?;
+        let helper_link = temp_dir
+            .path()
+            .join(codex_linux_atomic_publication_helper::HELPER_BINARY_NAME);
+        fs::hard_link(&helper, &helper_link).ok()?;
+        let runtime_paths =
+            ExecServerRuntimePaths::new(temp_dir.path().join("codex"), /*linux_sandbox*/ None)
+                .ok()?;
+        let fs = Arc::new(LocalFileSystem::with_runtime_paths(runtime_paths));
+        Some((temp_dir, fs))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn local_fs_with_qualified_helper() -> Option<(TempDir, Arc<dyn ExecutorFileSystem>)> {
+        None
+    }
+
     #[tokio::test]
     async fn test_add_file_hunk_creates_file_with_contents() {
+        let Some((_temp_dir, fs)) = local_fs_with_qualified_helper() else {
+            eprintln!("skipping: qualified atomic publication helper is unavailable");
+            return;
+        };
         let dir = tempdir().unwrap();
         let path = dir.path().join("add.txt");
         let patch = wrap_patch(&format!(
@@ -992,7 +1081,7 @@ mod tests {
             &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
             &mut stdout,
             &mut stderr,
-            LOCAL_FS.as_ref(),
+            fs.as_ref(),
             /*sandbox*/ None,
         )
         .await
@@ -1012,6 +1101,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_apply_patch_hunks_accept_relative_and_absolute_paths() {
+        let Some((_temp_dir, fs)) = local_fs_with_qualified_helper() else {
+            eprintln!("skipping: qualified atomic publication helper is unavailable");
+            return;
+        };
         let dir = tempdir().unwrap();
         let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute test path");
         let relative_add = dir.path().join("relative-add.txt");
@@ -1052,7 +1145,7 @@ mod tests {
             &cwd,
             &mut stdout,
             &mut stderr,
-            LOCAL_FS.as_ref(),
+            fs.as_ref(),
             /*sandbox*/ None,
         )
         .await
@@ -1448,6 +1541,10 @@ mod tests {
     async fn test_apply_patch_fails_on_write_error() {
         use std::os::unix::fs::PermissionsExt;
 
+        let Some((_temp_dir, fs)) = local_fs_with_qualified_helper() else {
+            eprintln!("skipping: qualified atomic publication helper is unavailable");
+            return;
+        };
         let dir = tempdir().unwrap();
         let locked_dir = dir.path().join("locked");
         fs::create_dir(&locked_dir).unwrap();
@@ -1462,7 +1559,7 @@ mod tests {
             &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
             &mut stdout,
             &mut stderr,
-            LOCAL_FS.as_ref(),
+            fs.as_ref(),
             /*sandbox*/ None,
         )
         .await;
@@ -1470,7 +1567,10 @@ mod tests {
 
         fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
-        assert!(!failure.delta().is_exact());
+        // Strong publication reports NoMutationFailure when the destination could
+        // not be reached, so the delta remains exact (no partial publication
+        // reached the filesystem).
+        assert!(failure.delta().is_exact());
     }
 
     #[tokio::test]

@@ -1,9 +1,23 @@
 use std::io::Read;
 use std::io::Write;
+use std::sync::Arc;
 
 pub fn main() -> ! {
     let exit_code = run_main();
     std::process::exit(exit_code);
+}
+
+fn local_file_system() -> Arc<dyn codex_exec_server::ExecutorFileSystem> {
+    match std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            codex_exec_server::ExecServerRuntimePaths::new(exe, /*linux_sandbox*/ None).ok()
+        })
+        .map(codex_exec_server::LocalFileSystem::with_runtime_paths)
+    {
+        Some(fs) => Arc::new(fs),
+        None => codex_exec_server::LOCAL_FS.clone(),
+    }
 }
 
 /// We would prefer to return `std::process::ExitCode`, but its `exit_process()`
@@ -77,7 +91,7 @@ pub fn run_main() -> i32 {
         &cwd,
         &mut stdout,
         &mut stderr,
-        codex_exec_server::LOCAL_FS.as_ref(),
+        local_file_system().as_ref(),
         /*sandbox*/ None,
     )) {
         Ok(_) => {

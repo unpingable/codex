@@ -670,20 +670,31 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// Builds a test-only local environment without configured sandbox helper paths.
+    /// Builds a test-only local environment. When the current executable has a
+    /// sibling atomic-publication helper (or `CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER`
+    /// points to one), the filesystem exposes strong complete-file publication.
     pub fn default_for_tests() -> Self {
+        let local_runtime_paths = std::env::current_exe()
+            .ok()
+            .and_then(|exe| ExecServerRuntimePaths::new(exe, /*linux_sandbox*/ None).ok());
+        let filesystem = match &local_runtime_paths {
+            Some(runtime_paths) => {
+                Arc::new(LocalFileSystem::with_runtime_paths(runtime_paths.clone()))
+            }
+            None => Arc::new(LocalFileSystem::unsandboxed()),
+        };
         Self {
             remote_client: None,
             ready_info: Arc::new(ArcSwapOption::empty()),
             provisioning_status_tx: None,
             startup_task: Arc::new(Mutex::new(None)),
             exec_backend: Arc::new(LocalProcess::default()),
-            filesystem: Arc::new(LocalFileSystem::unsandboxed()),
+            filesystem,
             // Test-only construction has no application config from which to resolve proxy policy.
             http_client: Arc::new(RouteAwareHttpClient::new(HttpClientFactory::new(
                 OutboundProxyPolicy::ReqwestDefault,
             ))),
-            local_runtime_paths: None,
+            local_runtime_paths,
         }
     }
 }

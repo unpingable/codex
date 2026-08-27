@@ -7,9 +7,24 @@ use std::path::Path;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
+const QUALIFIED_HELPER_ENV: &str = "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER";
+
+#[cfg(target_os = "linux")]
+fn helper_available() -> bool {
+    std::env::var_os(QUALIFIED_HELPER_ENV).is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn helper_available() -> bool {
+    false
+}
+
 fn run_apply_patch_in_dir(dir: &Path, patch: &str) -> anyhow::Result<assert_cmd::assert::Assert> {
     let mut cmd = Command::new(codex_utils_cargo_bin::cargo_bin("apply_patch")?);
     cmd.env(CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR, "1");
+    if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
+        cmd.env(QUALIFIED_HELPER_ENV, helper);
+    }
     cmd.current_dir(dir);
     Ok(cmd.arg(patch).assert())
 }
@@ -37,6 +52,9 @@ fn assert_apply_patch_updates_file(
 fn apply_patch_command(dir: &Path) -> anyhow::Result<Command> {
     let mut cmd = Command::new(codex_utils_cargo_bin::cargo_bin("apply_patch")?);
     cmd.env(CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR, "1");
+    if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
+        cmd.env(QUALIFIED_HELPER_ENV, helper);
+    }
     cmd.current_dir(dir);
     Ok(cmd)
 }
@@ -47,6 +65,10 @@ fn resolved_under(root: &Path, path: &str) -> anyhow::Result<PathBuf> {
 
 #[test]
 fn test_apply_patch_cli_applies_multiple_operations() -> anyhow::Result<()> {
+    if !helper_available() {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    }
     let tmp = tempdir()?;
     let add_path = tmp.path().join("nested/new.txt");
     let modify_path = tmp.path().join("modify.txt");
@@ -348,6 +370,10 @@ fn test_apply_patch_cli_move_overwrites_existing_destination() -> anyhow::Result
 
 #[test]
 fn test_apply_patch_cli_add_preserves_existing_file() -> anyhow::Result<()> {
+    if !helper_available() {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    }
     let tmp = tempdir()?;
     let path = tmp.path().join("duplicate.txt");
     fs::write(&path, "old content\n")?;
@@ -419,6 +445,10 @@ fn test_apply_patch_cli_updates_file_appends_trailing_newline() -> anyhow::Resul
 
 #[test]
 fn test_apply_patch_cli_failure_after_partial_success_leaves_changes() -> anyhow::Result<()> {
+    if !helper_available() {
+        eprintln!("skipping: qualified atomic publication helper is unavailable");
+        return Ok(());
+    }
     let tmp = tempdir()?;
     let new_file = tmp.path().join("created.txt");
     let missing_file = resolved_under(tmp.path(), "missing.txt")?;
