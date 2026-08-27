@@ -1,4 +1,5 @@
 use assert_cmd::Command;
+use codex_apply_patch::CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR;
 use std::fs;
 use tempfile::tempdir;
 
@@ -42,6 +43,7 @@ fn test_apply_patch_cli_add_and_update() -> anyhow::Result<()> {
             "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER",
             std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER").unwrap(),
         )
+        .env(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR, "1")
         .assert()
         .success()
         .stdout(format!("Success. Updated the following files:\nA {file}\n"));
@@ -90,6 +92,7 @@ fn test_apply_patch_cli_stdin_add_and_update() -> anyhow::Result<()> {
             "CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER",
             std::env::var_os("CODEX_ATOMIC_PUBLICATION_QUALIFIED_HELPER").unwrap(),
         )
+        .env(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR, "1")
         .write_stdin(add_patch)
         .assert()
         .success()

@@ -61,6 +61,12 @@ pub const CODEX_CORE_APPLY_PATCH_ARG1: &str = "--codex-run-as-apply-patch";
 pub const CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR: &str =
     "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS";
 
+/// Internal environment variable used to request NoFollow semantics through the
+/// arg0-dispatched standalone executable. This is required for Add operations
+/// that use the strong complete-file publication helper, which does not support
+/// symlink following.
+pub const CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR: &str = "CODEX_APPLY_PATCH_NO_FOLLOW";
+
 /// Controls how updates reconstruct the target file after matching a patch.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ApplyPatchFileUpdateMode {
@@ -95,6 +101,15 @@ pub fn apply_patch_file_update_mode_from_env() -> ApplyPatchFileUpdateMode {
         Ok("1") => ApplyPatchFileUpdateMode::PreserveLineEndings,
         _ => ApplyPatchFileUpdateMode::NormalizeToLf,
     }
+}
+
+/// Reads whether NoFollow was requested for an arg0-dispatched `apply_patch` process.
+#[doc(hidden)]
+pub fn apply_patch_follow_symlinks_from_env() -> bool {
+    !matches!(
+        std::env::var(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR).as_deref(),
+        Ok("1")
+    )
 }
 
 #[derive(Debug, Error, PartialEq)]
@@ -950,6 +965,45 @@ async fn publish_complete_file_if_absent_with_missing_parent_retry(
     follow_symlinks: bool,
     sandbox: Option<&FileSystemSandboxContext>,
 ) -> anyhow::Result<PublishCompleteFileIfAbsentOutcome> {
+    async fn ensure_parent_then_publish(
+        fs: &dyn ExecutorFileSystem,
+        path: &PathUri,
+        contents: Vec<u8>,
+        follow_symlinks: bool,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> anyhow::Result<PublishCompleteFileIfAbsentOutcome> {
+        if let Some(parent) = path.parent() {
+            fs.create_directory(
+                &parent,
+                CreateDirectoryOptions {
+                    recursive: true,
+                    follow_symlinks,
+                },
+                sandbox,
+            )
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to create parent directories for {}",
+                    path.inferred_native_path_string()
+                )
+            })?;
+        }
+        fs.publish_complete_file_if_absent(
+            path,
+            contents,
+            WriteFileOptions { follow_symlinks },
+            sandbox,
+        )
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to publish complete file {}",
+                path.inferred_native_path_string()
+            )
+        })
+    }
+
     match fs
         .publish_complete_file_if_absent(
             path,
@@ -959,38 +1013,15 @@ async fn publish_complete_file_if_absent_with_missing_parent_retry(
         )
         .await
     {
+        Ok(PublishCompleteFileIfAbsentOutcome::NoMutationFailure { reason })
+            if reason.message
+                == codex_linux_atomic_publication_helper::TARGET_RESOLUTION_FAILED_REASON =>
+        {
+            ensure_parent_then_publish(fs, path, contents, follow_symlinks, sandbox).await
+        }
         Ok(outcome) => Ok(outcome),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                fs.create_directory(
-                    &parent,
-                    CreateDirectoryOptions {
-                        recursive: true,
-                        follow_symlinks,
-                    },
-                    sandbox,
-                )
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to create parent directories for {}",
-                        path.inferred_native_path_string()
-                    )
-                })?;
-            }
-            fs.publish_complete_file_if_absent(
-                path,
-                contents,
-                WriteFileOptions { follow_symlinks },
-                sandbox,
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to publish complete file {}",
-                    path.inferred_native_path_string()
-                )
-            })
+            ensure_parent_then_publish(fs, path, contents, follow_symlinks, sandbox).await
         }
         Err(error) => Err(error).with_context(|| {
             format!(
@@ -1076,8 +1107,12 @@ mod tests {
         ));
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        apply_patch(
+        apply_patch_with_options(
             &patch,
+            ApplyPatchOptions {
+                follow_symlinks: false,
+                ..Default::default()
+            },
             &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
             &mut stdout,
             &mut stderr,
@@ -1140,8 +1175,12 @@ mod tests {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
 
-        apply_patch(
+        apply_patch_with_options(
             &patch,
+            ApplyPatchOptions {
+                follow_symlinks: false,
+                ..Default::default()
+            },
             &cwd,
             &mut stdout,
             &mut stderr,

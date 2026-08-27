@@ -84,7 +84,7 @@ pub(crate) fn publish(
         Ok(value) => value,
         Err(error) => {
             return Ok(WireResult::NoMutationFailure(failure(
-                "target resolution failed",
+                crate::TARGET_RESOLUTION_FAILED_REASON,
                 &error,
             )));
         }

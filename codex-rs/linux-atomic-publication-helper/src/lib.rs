@@ -25,6 +25,11 @@ pub const MAX_CONTENT_LEN: usize = 8 * 1024 * 1024;
 pub const MAX_OPERATION_ID_LEN: usize = 128;
 pub const MAX_TARGET_LEN: usize = 4096;
 
+/// Reason message returned by the helper when the destination parent directory
+/// cannot be opened. Callers that create missing parent directories before
+/// retrying can recognize this value.
+pub const TARGET_RESOLUTION_FAILED_REASON: &str = "target resolution failed";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishCompleteFileIfAbsentRequest {
     pub operation_id: String,

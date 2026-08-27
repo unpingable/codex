@@ -35,6 +35,7 @@ const CHILD_HELPER_ENV: &str = "CODEX_ATOMIC_PUBLICATION_APPLY_PATCH_HELPER";
 const CHILD_TARGET_ENV: &str = "CODEX_ATOMIC_PUBLICATION_APPLY_PATCH_TARGET";
 const CHILD_CONTENT_ENV: &str = "CODEX_ATOMIC_PUBLICATION_APPLY_PATCH_CONTENT";
 const CONTENT: &[u8] = b"complete apply_patch Add bytes";
+const EXPECTED_CONTENT: &[u8] = b"complete apply_patch Add bytes\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -206,7 +207,7 @@ fn apply_patch_strong_add_publishes_complete_content() -> Result<(), Box<dyn Err
         &file_system,
         /*sandbox*/ None,
     ))?;
-    assert_eq!(fs::read(&target)?, CONTENT);
+    assert_eq!(fs::read(&target)?, EXPECTED_CONTENT);
     Ok(())
 }
 
@@ -257,7 +258,7 @@ fn apply_patch_strong_add_is_absent_until_publication() -> Result<(), Box<dyn Er
         process.resume()?;
     }
     assert_eq!(process.event()?, Phase::AfterPublication);
-    assert_eq!(fs::read(&target)?, CONTENT);
+    assert_eq!(fs::read(&target)?, EXPECTED_CONTENT);
     process.resume()?;
     assert_eq!(process.event()?, Phase::BeforeReply);
     process.resume()?;
@@ -280,7 +281,7 @@ fn apply_patch_strong_add_outcome_unknown_after_publication() -> Result<(), Box<
     let target = directory.path().join("unknown");
     let mut process = ControlledApplyPatch::spawn(&helper, &target, CONTENT)?;
     process.reach(Phase::AfterPublication)?;
-    assert_eq!(fs::read(&target)?, CONTENT);
+    assert_eq!(fs::read(&target)?, EXPECTED_CONTENT);
     let result = unsafe { libc::kill(process.helper_pid()? as libc::pid_t, libc::SIGKILL) };
     if result != 0 {
         return Err(std::io::Error::last_os_error().into());

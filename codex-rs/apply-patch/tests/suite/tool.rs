@@ -1,4 +1,5 @@
 use assert_cmd::Command;
+use codex_apply_patch::CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR;
 use codex_apply_patch::CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
@@ -24,6 +25,7 @@ fn run_apply_patch_in_dir(dir: &Path, patch: &str) -> anyhow::Result<assert_cmd:
     cmd.env(CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR, "1");
     if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
         cmd.env(QUALIFIED_HELPER_ENV, helper);
+        cmd.env(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR, "1");
     }
     cmd.current_dir(dir);
     Ok(cmd.arg(patch).assert())
@@ -54,6 +56,7 @@ fn apply_patch_command(dir: &Path) -> anyhow::Result<Command> {
     cmd.env(CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR, "1");
     if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
         cmd.env(QUALIFIED_HELPER_ENV, helper);
+        cmd.env(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR, "1");
     }
     cmd.current_dir(dir);
     Ok(cmd)

@@ -11,18 +11,18 @@ use std::io::Write;
 pub(crate) fn run(mut reader: impl Read, mut writer: impl Write) -> io::Result<()> {
     if let Err(error) = codex_process_hardening::disable_process_dumping() {
         protocol::write_handshake(&mut writer, Handshake::Rejected(error.to_string()))?;
-        return Ok(());
+        return writer.flush();
     }
     #[cfg(target_os = "linux")]
     if let Err(error) = crate::linux::establish_required_state() {
         protocol::write_handshake(&mut writer, Handshake::Rejected(error.to_string()))?;
-        return Ok(());
+        return writer.flush();
     }
     let mut control = match Control::new() {
         Ok(control) => control,
         Err(error) => {
             protocol::write_handshake(&mut writer, Handshake::Rejected(error.to_string()))?;
-            return Ok(());
+            return writer.flush();
         }
     };
     protocol::write_handshake(&mut writer, Handshake::Ready)?;
@@ -37,7 +37,7 @@ pub(crate) fn run(mut reader: impl Read, mut writer: impl Write) -> io::Result<(
                     result: WireResult::ProtocolRejected(error.to_string()),
                 },
             )?;
-            return Ok(());
+            return writer.flush();
         }
     };
     #[cfg(target_os = "linux")]

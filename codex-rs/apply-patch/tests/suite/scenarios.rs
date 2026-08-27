@@ -1,4 +1,5 @@
 use anyhow::Context;
+use codex_apply_patch::CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR;
 use codex_apply_patch::CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS_ENV_VAR;
 use codex_utils_cargo_bin::find_resource;
 use pretty_assertions::assert_eq;
@@ -73,6 +74,7 @@ fn run_apply_patch_scenario(dir: &Path) -> anyhow::Result<()> {
         .current_dir(tmp.path());
     if let Some(helper) = std::env::var_os(QUALIFIED_HELPER_ENV) {
         cmd.env(QUALIFIED_HELPER_ENV, helper);
+        cmd.env(CODEX_APPLY_PATCH_NO_FOLLOW_ENV_VAR, "1");
     }
     cmd.output()
         .with_context(|| format!("failed to run scenario {}", dir.display()))?;
