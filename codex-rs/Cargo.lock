@@ -3499,6 +3499,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-linux-atomic-publication-helper"
+version = "0.0.0"
+dependencies = [
+ "codex-process-hardening",
+ "codex-utils-cargo-bin",
+ "libc",
+ "pretty_assertions",
+ "tempfile",
+]
+
+[[package]]
 name = "codex-linux-sandbox"
 version = "0.0.0"
 dependencies = [

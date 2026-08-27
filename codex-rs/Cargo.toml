@@ -72,6 +72,7 @@ members = [
     "keyring-store",
     "file-search",
     "file-watcher",
+    "linux-atomic-publication-helper",
     "linux-sandbox",
     "lmstudio",
     "login",
@@ -215,6 +216,7 @@ codex-git-utils = { path = "git-utils" }
 codex-hooks = { path = "hooks" }
 codex-history = { path = "history" }
 codex-keyring-store = { path = "keyring-store" }
+codex-linux-atomic-publication-helper = { path = "linux-atomic-publication-helper" }
 codex-linux-sandbox = { path = "linux-sandbox" }
 codex-lmstudio = { path = "lmstudio" }
 codex-login = { path = "login" }
