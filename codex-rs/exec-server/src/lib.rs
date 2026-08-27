@@ -1,4 +1,6 @@
 mod arg0_exec_helper;
+#[cfg(target_os = "linux")]
+mod atomic_publication;
 mod capability_discovery;
 mod capability_discovery_cache;
 mod client;
@@ -77,6 +79,9 @@ pub use codex_file_system::FileSystemReadStream;
 pub use codex_file_system::FileSystemResult;
 pub use codex_file_system::FileSystemSandboxContext;
 pub use codex_file_system::GetMetadataOptions;
+pub use codex_file_system::PublishCompleteFileFailure;
+pub use codex_file_system::PublishCompleteFileIfAbsentOutcome;
+pub use codex_file_system::PublishCompleteFileIfAbsentSupport;
 pub use codex_file_system::ReadDirectoryEntry;
 pub use codex_file_system::ReadFileOptions;
 pub use codex_file_system::RemoveOptions;

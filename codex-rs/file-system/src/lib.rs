@@ -82,6 +82,35 @@ pub enum CreateFileIfAbsentOutcome {
     Unsupported,
 }
 
+/// Whether a backend deployment can provide atomic complete-file publication.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PublishCompleteFileIfAbsentSupport {
+    Supported,
+    Unsupported,
+}
+
+/// Diagnostic information that does not weaken mutation certainty.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublishCompleteFileFailure {
+    pub message: String,
+    pub errno: Option<i32>,
+}
+
+/// Outcome of publishing complete regular-file contents at an absent pathname.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PublishCompleteFileIfAbsentOutcome {
+    /// A positive backend reply established successful publication.
+    Applied,
+    /// The destination was occupied at the publication boundary and was preserved.
+    ExpectedStateMismatch,
+    /// The backend, platform, deployment, or filesystem cannot provide this contract.
+    Unsupported,
+    /// The backend knows destination publication did not occur.
+    NoMutationFailure { reason: PublishCompleteFileFailure },
+    /// Publication may have occurred, but no definitive backend reply was received.
+    OutcomeUnknown { reason: PublishCompleteFileFailure },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GetMetadataOptions {
     pub follow_symlinks: bool,
@@ -538,6 +567,33 @@ pub trait ExecutorFileSystem: Send + Sync {
         _sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, CreateFileIfAbsentOutcome> {
         Box::pin(async { Ok(CreateFileIfAbsentOutcome::Unsupported) })
+    }
+
+    /// Reports whether this backend can privately construct and atomically publish a complete
+    /// regular file at an absent destination using the requested path-resolution semantics.
+    fn publish_complete_file_if_absent_support<'a>(
+        &'a self,
+        _options: WriteFileOptions,
+        _sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentSupport> {
+        Box::pin(async { Ok(PublishCompleteFileIfAbsentSupport::Unsupported) })
+    }
+
+    /// Privately constructs complete regular-file contents and publishes that exact object only
+    /// if the destination is absent at the publication boundary.
+    ///
+    /// Once target resolution succeeds, the semantic target is the retained destination-parent
+    /// directory object plus basename. Renaming or replacing the original parent pathname does not
+    /// retarget publication. The operation guarantees complete byte visibility and no replacement;
+    /// it does not guarantee xattrs, ACLs, security labels, timestamps, or crash durability.
+    fn publish_complete_file_if_absent<'a>(
+        &'a self,
+        _path: &'a PathUri,
+        _contents: Vec<u8>,
+        _options: WriteFileOptions,
+        _sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentOutcome> {
+        Box::pin(async { Ok(PublishCompleteFileIfAbsentOutcome::Unsupported) })
     }
 
     fn create_directory<'a>(

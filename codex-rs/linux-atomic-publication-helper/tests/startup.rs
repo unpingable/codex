@@ -18,7 +18,7 @@ fn unqualified_executable_rejects_before_mutation() {
     );
     assert!(matches!(
         result,
-        PublishCompleteFileIfAbsentResult::NoMutationFailure { .. }
+        PublishCompleteFileIfAbsentResult::Unsupported { .. }
     ));
     assert!(!target.exists());
 }

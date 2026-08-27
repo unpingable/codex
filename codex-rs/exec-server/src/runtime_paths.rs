@@ -35,6 +35,15 @@ impl ExecServerRuntimePaths {
             codex_linux_sandbox_exe: codex_linux_sandbox_exe.map(absolute_path).transpose()?,
         })
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn atomic_publication_helper(&self) -> Option<AbsolutePathBuf> {
+        let parent = self.codex_self_exe.as_path().parent()?;
+        AbsolutePathBuf::from_absolute_path(
+            parent.join(codex_linux_atomic_publication_helper::HELPER_BINARY_NAME),
+        )
+        .ok()
+    }
 }
 
 fn absolute_path(path: PathBuf) -> std::io::Result<AbsolutePathBuf> {

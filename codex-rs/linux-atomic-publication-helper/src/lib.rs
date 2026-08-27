@@ -17,8 +17,10 @@ mod test_control;
 
 use std::path::PathBuf;
 
+pub use caller::publication_helper_support;
 pub use caller::publish_complete_file_if_absent;
 
+pub const HELPER_BINARY_NAME: &str = "codex-linux-atomic-publication-helper";
 pub const MAX_CONTENT_LEN: usize = 8 * 1024 * 1024;
 pub const MAX_OPERATION_ID_LEN: usize = 128;
 pub const MAX_TARGET_LEN: usize = 4096;
@@ -43,6 +45,12 @@ pub enum PublishCompleteFileIfAbsentResult {
     Unsupported { reason: FailureReason },
     NoMutationFailure { reason: FailureReason },
     OutcomeUnknown { reason: FailureReason },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PublicationHelperSupport {
+    Supported,
+    Unsupported { reason: FailureReason },
 }
 
 pub fn run_helper() -> std::io::Result<()> {

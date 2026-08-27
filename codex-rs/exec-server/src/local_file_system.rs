@@ -31,6 +31,9 @@ use crate::FileSystemReadStream;
 use crate::FileSystemResult;
 use crate::FileSystemSandboxContext;
 use crate::GetMetadataOptions;
+use crate::PublishCompleteFileFailure;
+use crate::PublishCompleteFileIfAbsentOutcome;
+use crate::PublishCompleteFileIfAbsentSupport;
 use crate::ReadDirectoryEntry;
 use crate::ReadFileOptions;
 use crate::RemoveOptions;
@@ -40,6 +43,8 @@ use crate::WalkError;
 use crate::WalkOptions;
 use crate::WalkOutcome;
 use crate::WriteFileOptions;
+#[cfg(target_os = "linux")]
+use crate::atomic_publication::AtomicPublicationClient;
 use crate::no_follow;
 use crate::regular_file;
 use crate::sandboxed_file_system::SandboxedFileSystem;
@@ -57,7 +62,10 @@ pub static LOCAL_FS: LazyLock<Arc<dyn ExecutorFileSystem>> =
     LazyLock::new(|| -> Arc<dyn ExecutorFileSystem> { Arc::new(LocalFileSystem::unsandboxed()) });
 
 #[derive(Clone, Default)]
-pub(crate) struct DirectFileSystem;
+pub(crate) struct DirectFileSystem {
+    #[cfg(target_os = "linux")]
+    atomic_publication: Option<AtomicPublicationClient>,
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct UnsandboxedFileSystem {
@@ -80,7 +88,7 @@ impl LocalFileSystem {
 
     pub fn with_runtime_paths(runtime_paths: ExecServerRuntimePaths) -> Self {
         Self {
-            unsandboxed: UnsandboxedFileSystem::default(),
+            unsandboxed: UnsandboxedFileSystem::with_runtime_paths(&runtime_paths),
             sandboxed: Some(SandboxedFileSystem::new(runtime_paths)),
         }
     }
@@ -172,6 +180,34 @@ impl LocalFileSystem {
         let (file_system, sandbox) = self.file_system_for(sandbox)?;
         file_system
             .create_file_if_absent(path, contents, options, sandbox)
+            .await
+    }
+
+    async fn publish_complete_file_if_absent_support(
+        &self,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentSupport> {
+        let Ok((file_system, sandbox)) = self.file_system_for(sandbox) else {
+            return Ok(PublishCompleteFileIfAbsentSupport::Unsupported);
+        };
+        file_system
+            .publish_complete_file_if_absent_support(options, sandbox)
+            .await
+    }
+
+    async fn publish_complete_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentOutcome> {
+        let Ok((file_system, sandbox)) = self.file_system_for(sandbox) else {
+            return Ok(PublishCompleteFileIfAbsentOutcome::Unsupported);
+        };
+        file_system
+            .publish_complete_file_if_absent(path, contents, options, sandbox)
             .await
     }
 
@@ -288,6 +324,28 @@ impl ExecutorFileSystem for LocalFileSystem {
         ))
     }
 
+    fn publish_complete_file_if_absent_support<'a>(
+        &'a self,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentSupport> {
+        Box::pin(LocalFileSystem::publish_complete_file_if_absent_support(
+            self, options, sandbox,
+        ))
+    }
+
+    fn publish_complete_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentOutcome> {
+        Box::pin(LocalFileSystem::publish_complete_file_if_absent(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
     fn create_directory<'a>(
         &'a self,
         path: &'a PathUri,
@@ -352,6 +410,12 @@ impl ExecutorFileSystem for LocalFileSystem {
 }
 
 impl UnsandboxedFileSystem {
+    fn with_runtime_paths(runtime_paths: &ExecServerRuntimePaths) -> Self {
+        Self {
+            file_system: DirectFileSystem::with_runtime_paths(runtime_paths),
+        }
+    }
+
     async fn open_file_for_read(
         &self,
         path: &PathUri,
@@ -418,6 +482,34 @@ impl UnsandboxedFileSystem {
         reject_platform_sandbox_context(sandbox)?;
         self.file_system
             .create_file_if_absent(path, contents, options, /*sandbox*/ None)
+            .await
+    }
+
+    async fn publish_complete_file_if_absent_support(
+        &self,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentSupport> {
+        if reject_platform_sandbox_context(sandbox).is_err() {
+            return Ok(PublishCompleteFileIfAbsentSupport::Unsupported);
+        }
+        self.file_system
+            .publish_complete_file_if_absent_support(options, /*sandbox*/ None)
+            .await
+    }
+
+    async fn publish_complete_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentOutcome> {
+        if let Err(error) = reject_platform_sandbox_context(sandbox) {
+            return Ok(no_mutation_failure(error));
+        }
+        self.file_system
+            .publish_complete_file_if_absent(path, contents, options, /*sandbox*/ None)
             .await
     }
 
@@ -539,6 +631,28 @@ impl ExecutorFileSystem for UnsandboxedFileSystem {
         ))
     }
 
+    fn publish_complete_file_if_absent_support<'a>(
+        &'a self,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentSupport> {
+        Box::pin(
+            UnsandboxedFileSystem::publish_complete_file_if_absent_support(self, options, sandbox),
+        )
+    }
+
+    fn publish_complete_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentOutcome> {
+        Box::pin(UnsandboxedFileSystem::publish_complete_file_if_absent(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
     fn create_directory<'a>(
         &'a self,
         path: &'a PathUri,
@@ -608,6 +722,15 @@ impl ExecutorFileSystem for UnsandboxedFileSystem {
 }
 
 impl DirectFileSystem {
+    fn with_runtime_paths(runtime_paths: &ExecServerRuntimePaths) -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            atomic_publication: runtime_paths
+                .atomic_publication_helper()
+                .map(AtomicPublicationClient::new),
+        }
+    }
+
     async fn open_file_for_read(
         &self,
         path: &PathUri,
@@ -714,6 +837,45 @@ impl DirectFileSystem {
             }
             Err(error) => Err(error),
         }
+    }
+
+    async fn publish_complete_file_if_absent_support(
+        &self,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentSupport> {
+        if reject_sandbox_context(sandbox).is_err() || options.follow_symlinks {
+            return Ok(PublishCompleteFileIfAbsentSupport::Unsupported);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.atomic_publication {
+            return Ok(client.support().await);
+        }
+        Ok(PublishCompleteFileIfAbsentSupport::Unsupported)
+    }
+
+    async fn publish_complete_file_if_absent(
+        &self,
+        path: &PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&FileSystemSandboxContext>,
+    ) -> FileSystemResult<PublishCompleteFileIfAbsentOutcome> {
+        if let Err(error) = reject_sandbox_context(sandbox) {
+            return Ok(no_mutation_failure(error));
+        }
+        if options.follow_symlinks {
+            return Ok(PublishCompleteFileIfAbsentOutcome::Unsupported);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(client) = &self.atomic_publication {
+            let target = match path.to_abs_path() {
+                Ok(target) => target,
+                Err(error) => return Ok(no_mutation_failure(error)),
+            };
+            return Ok(client.publish(target.into_path_buf(), contents).await);
+        }
+        Ok(PublishCompleteFileIfAbsentOutcome::Unsupported)
     }
 
     async fn create_directory(
@@ -1077,6 +1239,28 @@ impl ExecutorFileSystem for DirectFileSystem {
         ))
     }
 
+    fn publish_complete_file_if_absent_support<'a>(
+        &'a self,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentSupport> {
+        Box::pin(DirectFileSystem::publish_complete_file_if_absent_support(
+            self, options, sandbox,
+        ))
+    }
+
+    fn publish_complete_file_if_absent<'a>(
+        &'a self,
+        path: &'a PathUri,
+        contents: Vec<u8>,
+        options: WriteFileOptions,
+        sandbox: Option<&'a FileSystemSandboxContext>,
+    ) -> ExecutorFileSystemFuture<'a, PublishCompleteFileIfAbsentOutcome> {
+        Box::pin(DirectFileSystem::publish_complete_file_if_absent(
+            self, path, contents, options, sandbox,
+        ))
+    }
+
     fn create_directory<'a>(
         &'a self,
         path: &'a PathUri,
@@ -1239,6 +1423,15 @@ fn reject_sandbox_context(sandbox: Option<&FileSystemSandboxContext>) -> io::Res
         ));
     }
     Ok(())
+}
+
+fn no_mutation_failure(error: impl std::fmt::Display) -> PublishCompleteFileIfAbsentOutcome {
+    PublishCompleteFileIfAbsentOutcome::NoMutationFailure {
+        reason: PublishCompleteFileFailure {
+            message: error.to_string(),
+            errno: None,
+        },
+    }
 }
 
 fn file_metadata(metadata: std::fs::Metadata, is_symlink: bool) -> FileMetadata {
@@ -1443,7 +1636,7 @@ mod walk_tests {
             follow_directory_symlinks: false,
             prune_hidden_directories: false,
         };
-        let direct_error = DirectFileSystem
+        let direct_error = DirectFileSystem::default()
             .walk(&root, options, Some(&sandbox))
             .await
             .expect_err("direct walk must reject sandbox contexts");

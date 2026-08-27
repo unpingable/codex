@@ -261,7 +261,7 @@ fn unexpected_response(expected: &str, actual: &str) -> JSONRPCErrorError {
 pub(crate) async fn run_direct_request(
     request: FsHelperRequest,
 ) -> Result<FsHelperPayload, JSONRPCErrorError> {
-    let file_system = DirectFileSystem;
+    let file_system = DirectFileSystem::default();
     match request {
         FsHelperRequest::DiscoverCapabilityRoots(params) => {
             let response = crate::discover_capability_roots(&file_system, params)

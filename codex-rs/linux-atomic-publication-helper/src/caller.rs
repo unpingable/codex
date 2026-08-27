@@ -1,4 +1,5 @@
 use crate::FailureReason;
+use crate::PublicationHelperSupport;
 use crate::PublishCompleteFileIfAbsentRequest;
 use crate::PublishCompleteFileIfAbsentResult;
 use crate::protocol;
@@ -11,6 +12,29 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
 
+pub fn publication_helper_support(helper: &Path) -> PublicationHelperSupport {
+    let mut child = match helper_command(helper).spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return unsupported_support(format!("failed to start publication helper: {error}"));
+        }
+    };
+    let handshake = child
+        .stdout
+        .as_mut()
+        .map(protocol::read_handshake)
+        .transpose();
+    let support = match handshake {
+        Ok(Some(Handshake::Ready)) => PublicationHelperSupport::Supported,
+        Ok(Some(Handshake::Rejected(reason))) => unsupported_support(reason),
+        Ok(None) => unsupported_support("publication helper stdout is unavailable".to_string()),
+        Err(error) => unsupported_support(format!("publication helper startup failed: {error}")),
+    };
+    drop(child.stdin.take());
+    let _ = child.wait();
+    support
+}
+
 pub fn publish_complete_file_if_absent(
     helper: &Path,
     request: &PublishCompleteFileIfAbsentRequest,
@@ -19,14 +43,9 @@ pub fn publish_complete_file_if_absent(
         Ok(frame) => frame,
         Err(error) => return no_mutation(error.to_string()),
     };
-    let mut child = match Command::new(helper)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-    {
+    let mut child = match helper_command(helper).spawn() {
         Ok(child) => child,
-        Err(error) => return no_mutation(format!("failed to start publication helper: {error}")),
+        Err(error) => return unsupported(format!("failed to start publication helper: {error}")),
     };
     let handshake = child
         .stdout
@@ -36,7 +55,7 @@ pub fn publish_complete_file_if_absent(
         Some(Handshake::Ready) => {}
         Some(Handshake::Rejected(reason)) => {
             let _ = child.wait();
-            return no_mutation(reason);
+            return unsupported(reason);
         }
         None => {
             let _ = child.wait();
@@ -75,6 +94,33 @@ pub fn publish_complete_file_if_absent(
             PublishCompleteFileIfAbsentResult::NoMutationFailure { reason }
         }
         WireResult::ProtocolRejected(reason) => no_mutation(reason),
+    }
+}
+
+fn helper_command(helper: &Path) -> Command {
+    let mut command = Command::new(helper);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    command
+}
+
+fn unsupported(message: String) -> PublishCompleteFileIfAbsentResult {
+    PublishCompleteFileIfAbsentResult::Unsupported {
+        reason: FailureReason {
+            message,
+            errno: None,
+        },
+    }
+}
+
+fn unsupported_support(message: String) -> PublicationHelperSupport {
+    PublicationHelperSupport::Unsupported {
+        reason: FailureReason {
+            message,
+            errno: None,
+        },
     }
 }
 
