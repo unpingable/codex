@@ -537,11 +537,26 @@ async fn review_order_and_prepared_operations_are_exact() -> Result<()> {
     .await;
 
     start_patch_turn(&test, PermissionProfile::workspace_write()).await?;
+    // The Add hunk cannot use strong publication in the sandboxed first
+    // attempt, so the orchestrator requests escalation approval before the
+    // unsandboxed alternate attempt.
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ApplyPatchApprovalRequest(_))
+    })
+    .await;
+    let EventMsg::ApplyPatchApprovalRequest(approval) = event else {
+        unreachable!();
+    };
+    test.codex
+        .submit(Op::PatchApproval {
+            id: approval.call_id,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-
     let record = lock(&reviewer.prepared_records)[0].clone();
     assert_eq!(record.cwd, PathUri::from_abs_path(&test.config.cwd));
     assert_eq!(record.changes.len(), 3);
@@ -651,6 +666,24 @@ async fn no_prepared_reviewer_preserves_apply_patch_behavior() -> Result<()> {
     .await;
 
     start_patch_turn(&test, PermissionProfile::workspace_write()).await?;
+    // The sandboxed first attempt cannot provide strong complete-file
+    // publication, so the orchestrator requests escalation approval before
+    // the policy-permitted unsandboxed attempt. The destination must remain
+    // absent while that approval is pending.
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ApplyPatchApprovalRequest(_))
+    })
+    .await;
+    let EventMsg::ApplyPatchApprovalRequest(approval) = event else {
+        unreachable!();
+    };
+    assert!(!test.workspace_path("no-reviewer.txt").exists());
+    test.codex
+        .submit(Op::PatchApproval {
+            id: approval.call_id,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
@@ -658,6 +691,74 @@ async fn no_prepared_reviewer_preserves_apply_patch_behavior() -> Result<()> {
     assert_eq!(
         fs::read_to_string(test.workspace_path("no-reviewer.txt"))?,
         "unchanged path\n"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capability_unavailable_without_permitted_alternate_fails_without_mutation() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let test = test_codex()
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let patch = add_patch("never-escalate.txt", "must not land");
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            responses::sse(vec![
+                responses::ev_apply_patch_custom_tool_call("never-escalate-patch", &patch),
+                responses::ev_completed("response-1"),
+            ]),
+            responses::sse(vec![
+                responses::ev_assistant_message("message-1", "done"),
+                responses::ev_completed("response-2"),
+            ]),
+        ],
+    )
+    .await;
+
+    // Under `Never`, no escalation approval may be requested, so a sandboxed
+    // attempt that cannot provide strong complete-file publication must fail
+    // explicitly instead of relaxing the sandbox or falling back to the
+    // weaker exact-absence creation.
+    let (sandbox_policy, permission_profile) = turn_permission_fields(
+        PermissionProfile::workspace_write(),
+        test.config.cwd.as_path(),
+    );
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "apply the patch".to_string(),
+                text_elements: Vec::new(),
+            }])
+            .with_thread_settings(ThreadSettingsOverrides {
+                approval_policy: Some(AskForApproval::Never),
+                sandbox_policy: Some(sandbox_policy),
+                permission_profile,
+                ..Default::default()
+            }),
+        )
+        .await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(
+        matches!(event, EventMsg::TurnComplete(_)),
+        "capability-unavailable must not request escalation approval under Never"
+    );
+    assert!(!test.workspace_path("never-escalate.txt").exists());
+    let output = mock.requests()[1].custom_tool_call_output("never-escalate-patch");
+    let output_text = output["output"].as_str().unwrap_or_default();
+    assert!(
+        output_text.contains("atomic complete-file publication"),
+        "model-facing failure should name the missing capability, got: {output_text}"
     );
     Ok(())
 }

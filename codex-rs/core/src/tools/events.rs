@@ -428,6 +428,11 @@ impl ToolEmitter {
                     (event, result)
                 }
             },
+            Err(ToolError::AttemptCapabilityUnavailable(reason)) => {
+                let event = ToolEventStage::Failure(ToolEventFailure::Message(reason.clone()));
+                let result = Err(FunctionCallError::RespondToModel(reason));
+                (event, result)
+            }
             Err(ToolError::Rejected(msg)) => {
                 // Normalize common rejection messages for exec tools so tests and
                 // users see a clear, consistent phrase.
@@ -677,11 +682,16 @@ mod tests {
             make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await;
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let dir = tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("out")).expect("create out dir");
+        std::fs::write(dir.path().join("out/dest.txt"), "before\n").expect("seed dest file");
         let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute cwd");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        // Use an Update hunk: Add requires atomic complete-file publication, which
+        // LOCAL_FS (no helper client) cannot provide; delta accounting is what this
+        // helper exercises.
         let delta = codex_apply_patch::apply_patch(
-            "*** Begin Patch\n*** Add File: out/dest.txt\n+after\n*** End Patch",
+            "*** Begin Patch\n*** Update File: out/dest.txt\n@@\n-before\n+after\n*** End Patch",
             &cwd,
             &mut stdout,
             &mut stderr,
@@ -761,12 +771,18 @@ mod tests {
             make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await;
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let dir = tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), "zero\n").expect("seed a.txt");
         let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute cwd");
 
-        for patch in [
-            "*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch",
-            "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch",
-        ] {
+        // Update hunks rather than Add/Delete: Add requires atomic complete-file
+        // publication, which LOCAL_FS (no helper client) cannot provide.
+        for (index, patch) in [
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-zero\n+one\n*** End Patch",
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+zero\n*** End Patch",
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let delta = codex_apply_patch::apply_patch(
@@ -800,10 +816,10 @@ mod tests {
                     break unified_diff;
                 }
             };
-            if patch.contains("Delete File") {
-                assert_eq!(unified_diff, "");
-            } else {
+            if index == 0 {
                 assert!(unified_diff.contains("+one"));
+            } else {
+                assert_eq!(unified_diff, "");
             }
         }
     }
@@ -814,11 +830,14 @@ mod tests {
             make_session_and_context_with_dynamic_tools_and_rx(Vec::new()).await;
         let tracker = Arc::new(Mutex::new(TurnDiffTracker::new()));
         let dir = tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), "zero\n").expect("seed a.txt");
         let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute cwd");
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
+        // Update hunk rather than Add: Add requires atomic complete-file publication,
+        // which LOCAL_FS (no helper client) cannot provide.
         let delta = codex_apply_patch::apply_patch(
-            "*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch",
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-zero\n+one\n*** End Patch",
             &cwd,
             &mut stdout,
             &mut stderr,

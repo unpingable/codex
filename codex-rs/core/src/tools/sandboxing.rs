@@ -358,6 +358,12 @@ pub(crate) struct ToolCtx {
 pub(crate) enum ToolError {
     Rejected(String),
     Codex(CodexErr),
+    /// The current attempt's execution environment cannot realize the
+    /// operation's required backend capability, and the attempt is known to
+    /// have produced no effect. The orchestrator may select another
+    /// policy-permitted attempt; this is neither a sandbox denial nor a
+    /// global `Unsupported` verdict for the operation.
+    AttemptCapabilityUnavailable(String),
 }
 
 pub(crate) trait ToolRuntime<Req, Out>: Approvable<Req> + Sandboxable {

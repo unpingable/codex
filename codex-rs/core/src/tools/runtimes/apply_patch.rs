@@ -16,8 +16,11 @@ use crate::tools::sandboxing::ToolRuntime;
 use crate::tools::sandboxing::executor_windows_sandbox_level;
 use codex_apply_patch::AppliedPatchDelta;
 use codex_apply_patch::ApplyPatchAction;
+use codex_apply_patch::ApplyPatchFileChange;
 use codex_apply_patch::ApplyPatchOptions;
 use codex_exec_server::FileSystemSandboxContext;
+use codex_exec_server::PublishCompleteFileIfAbsentSupport;
+use codex_exec_server::WriteFileOptions;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::SandboxErr;
 use codex_protocol::exec_output::ExecToolCallOutput;
@@ -174,20 +177,49 @@ impl ToolRuntime<ApplyPatchRequest, ApplyPatchRuntimeOutput> for ApplyPatchRunti
         let started_at = Instant::now();
         let fs = req.turn_environment.environment.get_filesystem();
         let sandbox = Self::file_system_sandbox_context_for_attempt(req, attempt);
+        // Only reject links when an otherwise-required sandbox was bypassed.
+        // Executor-managed sandboxes can have SandboxType::None.
+        let follow_symlinks = attempt.sandbox_requested
+            || !attempt.manager.should_sandbox(
+                attempt.permissions,
+                self.sandbox_preference(),
+                attempt.enforce_managed_network,
+            );
+        // Add hunks require strong complete-file publication. Probe the
+        // capability before any hunk mutates: support reporting is advisory,
+        // and a sandboxed local attempt that cannot provide it has provably
+        // produced no effect, so the orchestrator may select another
+        // policy-permitted attempt. A sandbox-free Unsupported verdict is
+        // global to the operation and is left to the execution path below.
+        let has_add_hunk = req
+            .action
+            .changes()
+            .values()
+            .any(|change| matches!(change, ApplyPatchFileChange::Add { .. }));
+        if has_add_hunk
+            && sandbox.is_some()
+            && !req.turn_environment.environment.is_remote()
+            && matches!(
+                fs.publish_complete_file_if_absent_support(
+                    WriteFileOptions { follow_symlinks },
+                    sandbox.as_ref(),
+                )
+                .await,
+                Ok(PublishCompleteFileIfAbsentSupport::Unsupported)
+            )
+        {
+            return Err(ToolError::AttemptCapabilityUnavailable(
+                "sandboxed filesystem backend cannot provide atomic complete-file publication"
+                    .to_string(),
+            ));
+        }
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let result = codex_apply_patch::apply_patch_with_options(
             &req.action.patch,
             ApplyPatchOptions {
                 update_file_mode: req.action.update_file_mode(),
-                // Only reject links when an otherwise-required sandbox was bypassed.
-                // Executor-managed sandboxes can have SandboxType::None.
-                follow_symlinks: attempt.sandbox_requested
-                    || !attempt.manager.should_sandbox(
-                        attempt.permissions,
-                        self.sandbox_preference(),
-                        attempt.enforce_managed_network,
-                    ),
+                follow_symlinks,
             },
             &req.action.cwd,
             &mut stdout,
