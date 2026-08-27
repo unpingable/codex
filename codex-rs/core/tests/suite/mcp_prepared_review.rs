@@ -255,9 +255,7 @@ async fn wait_for_mcp_approval_request(
     };
     assert_eq!(
         request.id,
-        codex_protocol::mcp::RequestId::String(
-            format!("{MCP_APPROVAL_QUESTION_PREFIX}_{call_id}").into()
-        ),
+        codex_protocol::mcp::RequestId::String(format!("{MCP_APPROVAL_QUESTION_PREFIX}_{call_id}")),
         "approval request should target this MCP tool call"
     );
     request
