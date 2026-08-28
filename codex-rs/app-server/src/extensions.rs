@@ -107,6 +107,20 @@ where
     codex_memories_extension::install(&mut builder, codex_otel::global());
     codex_mcp_extension::install(&mut builder);
     codex_mcp_extension::install_executor_plugins(&mut builder, environment_manager);
+    codex_external_reviewer::install(&mut builder, |config: &Config| {
+        let reviewer = config.external_reviewer.as_ref()?;
+        if !reviewer.enabled.unwrap_or(false) {
+            return None;
+        }
+        let socket_path = reviewer.socket_path.as_ref()?;
+        Some(codex_external_reviewer::ExternalReviewerConfig {
+            socket_path: std::path::PathBuf::from(socket_path),
+            timeout: reviewer
+                .timeout_ms
+                .map(Duration::from_millis)
+                .unwrap_or(codex_external_reviewer::DEFAULT_REVIEW_TIMEOUT),
+        })
+    });
     codex_web_search_extension::install(&mut builder, auth_manager.clone());
     codex_image_generation_extension::install(&mut builder, auth_manager, |config: &Config| {
         Some(config.codex_home.clone())

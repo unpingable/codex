@@ -1176,6 +1176,27 @@
       },
       "type": "object"
     },
+    "ExternalReviewerToml": {
+      "additionalProperties": false,
+      "description": "Configuration for a local out-of-process review authority.\n\nWhen enabled, Codex submits generic and prepared review occurrences to a reviewer daemon over a Unix domain socket and stops the occurrence fail-closed when no valid decision is produced. The reviewer can continue, refuse, or defer an occurrence; it cannot grant native approval.",
+      "properties": {
+        "enabled": {
+          "description": "Whether external review is enabled. Defaults to `false`.",
+          "type": "boolean"
+        },
+        "socket_path": {
+          "description": "Unix socket path of the reviewer daemon. Required when `enabled`.",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Bound on one review round trip, in milliseconds. Defaults to 30000.",
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "FeatureToml_for_CodeModeConfigToml": {
       "anyOf": [
         {
@@ -5664,6 +5685,14 @@
     },
     "experimental_use_unified_exec_tool": {
       "type": "boolean"
+    },
+    "external_reviewer": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ExternalReviewerToml"
+        }
+      ],
+      "description": "Optional local out-of-process reviewer for governed tool effects."
     },
     "features": {
       "additionalProperties": false,

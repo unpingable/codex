@@ -277,6 +277,24 @@ fn resolve_mcp_oauth_credentials_store_mode(
     }
 }
 
+/// Validates the `[external_reviewer]` table: an enabled reviewer without a
+/// socket path is a configuration error, not a disabled reviewer, so the
+/// failure surfaces at load time instead of silently skipping review.
+fn resolve_external_reviewer_config(
+    configured: Option<codex_config::config_toml::ExternalReviewerToml>,
+) -> std::io::Result<Option<codex_config::config_toml::ExternalReviewerToml>> {
+    if let Some(reviewer) = &configured
+        && reviewer.enabled.unwrap_or(false)
+        && reviewer.socket_path.as_deref().is_none_or(str::is_empty)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "external_reviewer.enabled requires external_reviewer.socket_path",
+        ));
+    }
+    Ok(configured)
+}
+
 #[cfg(test)]
 pub(crate) async fn test_config() -> Config {
     let codex_home = tempfile::tempdir().expect("create temp dir");
@@ -880,6 +898,11 @@ pub struct Config {
 
     /// Maximum token budget allowed for a goal and default budget for new goals.
     pub max_goal_token_budget: Option<i64>,
+
+    /// Optional local out-of-process reviewer configuration. Present only when
+    /// `[external_reviewer]` is set; `enabled` without `socket_path` is
+    /// rejected at load time.
+    pub external_reviewer: Option<codex_config::config_toml::ExternalReviewerToml>,
 
     /// Memories subsystem settings.
     pub memories: MemoriesConfig,
@@ -4197,6 +4220,7 @@ impl Config {
                     })
                 })
                 .transpose()?,
+            external_reviewer: resolve_external_reviewer_config(cfg.external_reviewer.clone())?,
             memories: memories_config,
             agent_interrupt_message_enabled,
             codex_home,

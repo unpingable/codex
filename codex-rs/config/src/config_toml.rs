@@ -149,6 +149,23 @@ pub struct OrchestratorFeatureToml {
     pub enabled: Option<bool>,
 }
 
+/// Configuration for a local out-of-process review authority.
+///
+/// When enabled, Codex submits generic and prepared review occurrences to a
+/// reviewer daemon over a Unix domain socket and stops the occurrence
+/// fail-closed when no valid decision is produced. The reviewer can continue,
+/// refuse, or defer an occurrence; it cannot grant native approval.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct ExternalReviewerToml {
+    /// Whether external review is enabled. Defaults to `false`.
+    pub enabled: Option<bool>,
+    /// Unix socket path of the reviewer daemon. Required when `enabled`.
+    pub socket_path: Option<String>,
+    /// Bound on one review round trip, in milliseconds. Defaults to 30000.
+    pub timeout_ms: Option<u64>,
+}
+
 /// Base config deserialized from ~/.codex/config.toml.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -185,6 +202,9 @@ pub struct ConfigToml {
     pub auto_review: Option<AutoReviewToml>,
 
     pub browser_use: Option<BrowserUseConfigToml>,
+
+    /// Optional local out-of-process reviewer for governed tool effects.
+    pub external_reviewer: Option<ExternalReviewerToml>,
 
     pub computer_use: Option<ComputerUseConfigToml>,
 
