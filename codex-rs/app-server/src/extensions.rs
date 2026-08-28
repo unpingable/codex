@@ -113,8 +113,18 @@ where
             return None;
         }
         let socket_path = reviewer.socket_path.as_ref()?;
-        let (evidence, evidence_error) = match reviewer.evidence_file.as_ref() {
-            Some(path) => {
+        let (evidence, evidence_error) = match (
+            reviewer.evidence_file.as_ref(),
+            reviewer.nq_receipts_file.as_ref(),
+        ) {
+            (Some(_), Some(_)) => (
+                None,
+                Some(
+                    "external_reviewer: evidence_file and nq_receipts_file are mutually exclusive"
+                        .to_string(),
+                ),
+            ),
+            (Some(path), None) => {
                 match codex_external_reviewer::EvidenceSetV1::load_from_file(std::path::Path::new(
                     path,
                 )) {
@@ -122,7 +132,17 @@ where
                     Err(error) => (None, Some(error.to_string())),
                 }
             }
-            None => (None, None),
+            (None, Some(path)) => {
+                match codex_external_reviewer::NqReceiptsFileV1::load_from_file(
+                    std::path::Path::new(path),
+                )
+                .and_then(|receipts| receipts.into_evidence_set())
+                {
+                    Ok(set) => (Some(std::sync::Arc::new(set)), None),
+                    Err(error) => (None, Some(error.to_string())),
+                }
+            }
+            (None, None) => (None, None),
         };
         Some(codex_external_reviewer::ExternalReviewerConfig {
             socket_path: std::path::PathBuf::from(socket_path),

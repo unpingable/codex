@@ -167,8 +167,16 @@ pub struct ExternalReviewerToml {
     /// Optional JSON evidence file (`codex.review.evidence.v1`) attached to
     /// every review request. Loaded once per thread; never acquired from the
     /// environment. A malformed or untrusted file fails every occurrence
-    /// closed as reviewer failure.
+    /// closed as reviewer failure. Mutually exclusive with
+    /// `nq_receipts_file`.
     pub evidence_file: Option<String>,
+    /// Optional JSON bundle of NQ qualification receipts
+    /// (`codex.review.nq-receipts.v1`) adapted into evidence for every
+    /// review request. Loaded once per thread. An unsealed, malformed, or
+    /// unsupported receipt fails every occurrence closed as reviewer
+    /// failure; there is no fallback to static evidence. Mutually exclusive
+    /// with `evidence_file`.
+    pub nq_receipts_file: Option<String>,
 }
 
 /// Base config deserialized from ~/.codex/config.toml.

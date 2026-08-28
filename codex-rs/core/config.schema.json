@@ -1185,7 +1185,11 @@
           "type": "boolean"
         },
         "evidence_file": {
-          "description": "Optional JSON evidence file (`codex.review.evidence.v1`) attached to every review request. Loaded once per thread; never acquired from the environment. A malformed or untrusted file fails every occurrence closed as reviewer failure.",
+          "description": "Optional JSON evidence file (`codex.review.evidence.v1`) attached to every review request. Loaded once per thread; never acquired from the environment. A malformed or untrusted file fails every occurrence closed as reviewer failure. Mutually exclusive with `nq_receipts_file`.",
+          "type": "string"
+        },
+        "nq_receipts_file": {
+          "description": "Optional JSON bundle of NQ qualification receipts (`codex.review.nq-receipts.v1`) adapted into evidence for every review request. Loaded once per thread. An unsealed, malformed, or unsupported receipt fails every occurrence closed as reviewer failure; there is no fallback to static evidence. Mutually exclusive with `evidence_file`.",
           "type": "string"
         },
         "socket_path": {

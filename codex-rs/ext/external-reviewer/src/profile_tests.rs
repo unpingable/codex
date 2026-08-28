@@ -210,3 +210,28 @@ fn load_from_file_applies_custody_rules() {
         ProfilesFileV1::load_from_file(&dir.path().join("absent.json")).expect_err("must reject");
     assert!(error.to_string().contains("cannot stat"), "{error}");
 }
+
+#[test]
+fn evidence_predicate_rejects_empty_qualifier_id() {
+    let mut value = valid_profiles_json();
+    value["profiles"][0]["requirements"][0]["predicate"] = serde_json::json!({
+        "type": "evidence_equals",
+        "fact_id": "nq.repo_clean",
+        "expected": true,
+        "qualifier_id": ""
+    });
+    let error = parse(value).expect_err("must reject");
+    assert!(error.contains("qualifier_id"), "{error}");
+}
+
+#[test]
+fn evidence_predicate_accepts_qualifier_id() {
+    let mut value = valid_profiles_json();
+    value["profiles"][0]["requirements"][0]["predicate"] = serde_json::json!({
+        "type": "evidence_equals",
+        "fact_id": "nq.repo_clean",
+        "expected": true,
+        "qualifier_id": "claim_registry"
+    });
+    parse(value).expect("qualifier-pinned evidence predicate is valid");
+}

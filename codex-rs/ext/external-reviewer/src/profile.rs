@@ -116,6 +116,8 @@ pub enum PredicateV1 {
     },
     /// A required external fact equals `expected`. Resolves to UNKNOWN when
     /// the fact is missing, stale against `max_age_seconds`, or conflicting.
+    /// When `qualifier_id` is set, only items established by that qualifier
+    /// count, so facts from another producer cannot satisfy the requirement.
     EvidenceEquals {
         fact_id: String,
         #[serde(default)]
@@ -123,6 +125,8 @@ pub enum PredicateV1 {
         expected: EvidenceValueV1,
         #[serde(default)]
         max_age_seconds: Option<u64>,
+        #[serde(default)]
+        qualifier_id: Option<String>,
     },
 }
 
@@ -344,9 +348,15 @@ fn validate_predicate(
                 ))
             }
         }),
-        PredicateV1::EvidenceEquals { fact_id, .. } => {
+        PredicateV1::EvidenceEquals {
+            fact_id,
+            qualifier_id,
+            ..
+        } => {
             if fact_id.is_empty() {
                 Err("evidence fact_id must not be empty".to_string())
+            } else if qualifier_id.as_deref() == Some("") {
+                Err("evidence qualifier_id must not be empty".to_string())
             } else {
                 stage_ok(ALL)
             }

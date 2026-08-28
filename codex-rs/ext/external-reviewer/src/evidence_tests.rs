@@ -106,6 +106,9 @@ fn invalid_items_are_rejected() {
         value: EvidenceValueV1::Bool(true),
         source_id: "s".to_string(),
         observed_at: 1,
+        receipt_id: None,
+        qualifier_id: None,
+        qualifier_revision: None,
     };
     let set = EvidenceSetV1 {
         schema: crate::evidence::EVIDENCE_SCHEMA_V1.to_string(),
@@ -139,4 +142,33 @@ fn load_from_file_applies_custody_rules() {
     let error =
         EvidenceSetV1::load_from_file(&dir.path().join("absent.json")).expect_err("must reject");
     assert!(error.to_string().contains("cannot stat"), "{error}");
+}
+
+#[test]
+fn qualifier_fields_must_be_paired_and_non_empty() {
+    // A qualifier revision without a qualifier identity is meaningless.
+    let mut value = valid_evidence_json();
+    value["items"][0]["qualifier_revision"] = serde_json::json!("2");
+    let error = EvidenceSetV1::from_json(&serde_json::to_string(&value).expect("serialize"))
+        .expect_err("must reject");
+    assert!(error.to_string().contains("qualifier"), "{error}");
+
+    // Empty receipt identity is rejected; a real one round-trips.
+    let mut value = valid_evidence_json();
+    value["items"][0]["receipt_id"] = serde_json::json!("");
+    let error = EvidenceSetV1::from_json(&serde_json::to_string(&value).expect("serialize"))
+        .expect_err("must reject");
+    assert!(error.to_string().contains("receipt_id"), "{error}");
+
+    let mut value = valid_evidence_json();
+    value["items"][0]["receipt_id"] = serde_json::json!("sha256:abc");
+    value["items"][0]["qualifier_id"] = serde_json::json!("claim_registry");
+    value["items"][0]["qualifier_revision"] = serde_json::json!("2");
+    let set = EvidenceSetV1::from_json(&serde_json::to_string(&value).expect("serialize"))
+        .expect("full provenance is valid");
+    assert_eq!(
+        set.items[0].receipt_id.as_deref(),
+        Some("sha256:abc"),
+        "receipt identity must round-trip"
+    );
 }

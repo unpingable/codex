@@ -206,6 +206,7 @@ fn selection_result(request: &ReviewRequest, detail: String) -> EvaluationResult
         satisfied: Vec::new(),
         failed: Vec::new(),
         unresolved: vec![detail.clone()],
+        evidence_used: Vec::new(),
         reason: format!("stage {:?}: {detail}", request.occurrence.stage),
     }
 }

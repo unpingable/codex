@@ -74,6 +74,23 @@ pub enum EvalDecisionV1 {
     Indeterminate,
 }
 
+/// Bounded record of one evidence fact consumed while resolving a
+/// requirement: the internal audit trail from requirement to fact to the
+/// exact qualification receipt and qualifier that established it. Never sent
+/// on the wire or to the model; retained in the daemon's in-memory
+/// evaluation record for qualification.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceUseV1 {
+    pub requirement_id: String,
+    pub fact_id: String,
+    /// Exact receipt the fact derives from, when the item carries one.
+    pub receipt_id: Option<String>,
+    /// Qualifier identity and contract revision, when the item carries them.
+    pub qualifier_id: Option<String>,
+    pub qualifier_revision: Option<String>,
+}
+
 /// Bounded structured record of one evaluation. Requirement lists carry
 /// stable requirement ids, not prose, so later receipt/NQ integration can
 /// reference them exactly.
@@ -89,6 +106,10 @@ pub struct EvaluationResultV1 {
     /// `missing`, `stale`, or `conflicting` (for example
     /// `R3-review-window: missing`).
     pub unresolved: Vec<String>,
+    /// Evidence facts consumed while resolving requirements to TRUE or
+    /// FALSE, with receipt/qualifier provenance. Requirements left UNKNOWN
+    /// record no use: no fact was established.
+    pub evidence_used: Vec<EvidenceUseV1>,
     /// Bounded deterministic human-readable reason for the wire response.
     pub reason: String,
 }
@@ -106,16 +127,23 @@ pub fn evaluate(
     let mut satisfied = Vec::new();
     let mut failed = Vec::new();
     let mut unresolved = Vec::new();
+    let mut evidence_used = Vec::new();
     let mut combined = Truth::True;
     for requirement in &profile.requirements {
-        let (truth, detail) =
-            eval_predicate(&requirement.predicate, action, evidence, evaluation_time);
-        combined = combined.and(truth);
-        match truth {
+        let eval = eval_predicate(&requirement.predicate, action, evidence, evaluation_time);
+        combined = combined.and(eval.truth);
+        evidence_used.extend(eval.uses.into_iter().map(|used| EvidenceUseV1 {
+            requirement_id: requirement.requirement_id.clone(),
+            fact_id: used.fact_id,
+            receipt_id: used.receipt_id,
+            qualifier_id: used.qualifier_id,
+            qualifier_revision: used.qualifier_revision,
+        }));
+        match eval.truth {
             Truth::True => satisfied.push(requirement.requirement_id.clone()),
             Truth::False => failed.push(requirement.requirement_id.clone()),
             Truth::Unknown => {
-                let detail = detail.unwrap_or_else(|| "unresolved".to_string());
+                let detail = eval.detail.unwrap_or_else(|| "unresolved".to_string());
                 unresolved.push(format!("{}: {detail}", requirement.requirement_id));
             }
         }
@@ -166,63 +194,98 @@ pub fn evaluate(
         satisfied,
         failed,
         unresolved,
+        evidence_used,
         reason,
     }
 }
 
-/// Evaluates one predicate, returning the truth value plus an epistemic
-/// detail when the result is UNKNOWN.
+/// Evidence fact consumed by an `EvidenceEquals` predicate, before the
+/// top-level loop attaches the requirement id.
+struct EvidenceRef {
+    fact_id: String,
+    receipt_id: Option<String>,
+    qualifier_id: Option<String>,
+    qualifier_revision: Option<String>,
+}
+
+/// Internal outcome of evaluating one predicate: three-valued truth, an
+/// epistemic detail when the result is UNKNOWN, and the evidence facts
+/// consumed while reaching a definite (TRUE/FALSE) result.
+struct PredEval {
+    truth: Truth,
+    detail: Option<String>,
+    uses: Vec<EvidenceRef>,
+}
+
+impl PredEval {
+    fn bare(truth: Truth) -> Self {
+        Self {
+            truth,
+            detail: None,
+            uses: Vec::new(),
+        }
+    }
+
+    fn unknown(detail: String) -> Self {
+        Self {
+            truth: Truth::Unknown,
+            detail: Some(detail),
+            uses: Vec::new(),
+        }
+    }
+}
+
+/// Evaluates one predicate, returning the truth value, an epistemic detail
+/// when the result is UNKNOWN, and any evidence facts consumed.
 fn eval_predicate(
     predicate: &PredicateV1,
     action: &ReviewAction,
     evidence: Option<&EvidenceSetV1>,
     evaluation_time: i64,
-) -> (Truth, Option<String>) {
+) -> PredEval {
     match predicate {
         PredicateV1::All { predicates } => {
-            let mut combined = Truth::True;
-            let mut detail = None;
+            let mut combined = PredEval::bare(Truth::True);
             for inner in predicates {
-                let (truth, inner_detail) =
-                    eval_predicate(inner, action, evidence, evaluation_time);
-                combined = combined.and(truth);
-                if detail.is_none() {
-                    detail = inner_detail;
+                let inner_eval = eval_predicate(inner, action, evidence, evaluation_time);
+                combined.truth = combined.truth.and(inner_eval.truth);
+                if combined.detail.is_none() {
+                    combined.detail = inner_eval.detail;
                 }
+                combined.uses.extend(inner_eval.uses);
             }
-            (combined, detail)
+            combined
         }
         PredicateV1::Any { predicates } => {
-            let mut combined = Truth::False;
-            let mut detail = None;
+            let mut combined = PredEval::bare(Truth::False);
             for inner in predicates {
-                let (truth, inner_detail) =
-                    eval_predicate(inner, action, evidence, evaluation_time);
-                combined = combined.or(truth);
-                if detail.is_none() {
-                    detail = inner_detail;
+                let inner_eval = eval_predicate(inner, action, evidence, evaluation_time);
+                combined.truth = combined.truth.or(inner_eval.truth);
+                if combined.detail.is_none() {
+                    combined.detail = inner_eval.detail;
                 }
+                combined.uses.extend(inner_eval.uses);
             }
-            (combined, detail)
+            combined
         }
         PredicateV1::Not { predicate } => {
-            let (truth, _) = eval_predicate(predicate, action, evidence, evaluation_time);
-            (
-                truth.not(),
-                if truth == Truth::Unknown {
+            let inner_eval = eval_predicate(predicate, action, evidence, evaluation_time);
+            PredEval {
+                truth: inner_eval.truth.not(),
+                detail: if inner_eval.truth == Truth::Unknown {
                     Some("unknown operand".to_string())
                 } else {
                     None
                 },
-            )
+                uses: inner_eval.uses,
+            }
         }
         PredicateV1::ToolNameEquals { value } => {
-            (Truth::from_bool(tool_name(action) == value), None)
+            PredEval::bare(Truth::from_bool(tool_name(action) == value))
         }
-        PredicateV1::ToolNameIn { values } => (
-            Truth::from_bool(values.iter().any(|value| tool_name(action) == value)),
-            None,
-        ),
+        PredicateV1::ToolNameIn { values } => PredEval::bare(Truth::from_bool(
+            values.iter().any(|value| tool_name(action) == value),
+        )),
         PredicateV1::ToolSourceIs { source } => {
             let actual = match action {
                 ReviewAction::GenericToolProposal(proposal) => match &proposal.source {
@@ -233,9 +296,9 @@ fn eval_predicate(
                     ToolCallSourceV1::CodeMode { .. } => ToolSourceClassV1::CodeMode,
                 },
                 // Stage compatibility is enforced at profile load time.
-                _ => return (Truth::Unknown, Some("stage mismatch".to_string())),
+                _ => return PredEval::unknown("stage mismatch".to_string()),
             };
-            (Truth::from_bool(actual == *source), None)
+            PredEval::bare(Truth::from_bool(actual == *source))
         }
         PredicateV1::EnvironmentIdIn { values } => {
             let contained = match action {
@@ -249,32 +312,20 @@ fn eval_predicate(
                 ReviewAction::PreparedApplyPatch(patch) => values.contains(&patch.environment_id),
                 ReviewAction::PreparedMcpCall(call) => values.contains(&call.environment_id),
             };
-            (Truth::from_bool(contained), None)
+            PredEval::bare(Truth::from_bool(contained))
         }
-        PredicateV1::McpServerEquals { value } => (
-            Truth::from_bool(
-                matches!(action, ReviewAction::PreparedMcpCall(call) if call.server == *value),
-            ),
-            None,
-        ),
-        PredicateV1::McpToolIn { values } => (
-            Truth::from_bool(
-                matches!(action, ReviewAction::PreparedMcpCall(call) if values.contains(&call.tool)),
-            ),
-            None,
-        ),
-        PredicateV1::McpConnectorIdEquals { value } => (
-            Truth::from_bool(
-                matches!(action, ReviewAction::PreparedMcpCall(call) if call.connector_id.as_deref() == Some(value.as_str())),
-            ),
-            None,
-        ),
-        PredicateV1::McpConnectedAccountEquals { value } => (
-            Truth::from_bool(
-                matches!(action, ReviewAction::PreparedMcpCall(call) if call.connected_account_email.as_deref() == Some(value.as_str())),
-            ),
-            None,
-        ),
+        PredicateV1::McpServerEquals { value } => PredEval::bare(Truth::from_bool(
+            matches!(action, ReviewAction::PreparedMcpCall(call) if call.server == *value),
+        )),
+        PredicateV1::McpToolIn { values } => PredEval::bare(Truth::from_bool(
+            matches!(action, ReviewAction::PreparedMcpCall(call) if values.contains(&call.tool)),
+        )),
+        PredicateV1::McpConnectorIdEquals { value } => PredEval::bare(Truth::from_bool(
+            matches!(action, ReviewAction::PreparedMcpCall(call) if call.connector_id.as_deref() == Some(value.as_str())),
+        )),
+        PredicateV1::McpConnectedAccountEquals { value } => PredEval::bare(Truth::from_bool(
+            matches!(action, ReviewAction::PreparedMcpCall(call) if call.connected_account_email.as_deref() == Some(value.as_str())),
+        )),
         PredicateV1::McpArgumentEquals { pointer, value } => {
             let actual = match action {
                 ReviewAction::PreparedMcpCall(call) => call
@@ -283,10 +334,9 @@ fn eval_predicate(
                     .and_then(|arguments| resolve_json_pointer(arguments, pointer)),
                 _ => None,
             };
-            (
-                Truth::from_bool(actual.is_some_and(|actual| actual == value)),
-                None,
-            )
+            PredEval::bare(Truth::from_bool(
+                actual.is_some_and(|actual| actual == value),
+            ))
         }
         PredicateV1::PatchAllPathsWithin { root } => {
             let within = match action {
@@ -294,9 +344,9 @@ fn eval_predicate(
                     let mut paths = change.paths();
                     paths.all(|path| path_is_within(path, root))
                 }),
-                _ => return (Truth::Unknown, Some("stage mismatch".to_string())),
+                _ => return PredEval::unknown("stage mismatch".to_string()),
             };
-            (Truth::from_bool(within), None)
+            PredEval::bare(Truth::from_bool(within))
         }
         PredicateV1::PatchNoDelete => {
             let clean = match action {
@@ -304,9 +354,9 @@ fn eval_predicate(
                     .changes
                     .iter()
                     .any(|change| matches!(change, PreparedPatchChangeV1::Delete { .. })),
-                _ => return (Truth::Unknown, Some("stage mismatch".to_string())),
+                _ => return PredEval::unknown("stage mismatch".to_string()),
             };
-            (Truth::from_bool(clean), None)
+            PredEval::bare(Truth::from_bool(clean))
         }
         PredicateV1::PatchNoMove => {
             let clean = match action {
@@ -319,28 +369,30 @@ fn eval_predicate(
                         }
                     )
                 }),
-                _ => return (Truth::Unknown, Some("stage mismatch".to_string())),
+                _ => return PredEval::unknown("stage mismatch".to_string()),
             };
-            (Truth::from_bool(clean), None)
+            PredEval::bare(Truth::from_bool(clean))
         }
         PredicateV1::PatchMaxChanges { max } => {
             let within = match action {
                 ReviewAction::PreparedApplyPatch(patch) => patch.changes.len() <= *max as usize,
-                _ => return (Truth::Unknown, Some("stage mismatch".to_string())),
+                _ => return PredEval::unknown("stage mismatch".to_string()),
             };
-            (Truth::from_bool(within), None)
+            PredEval::bare(Truth::from_bool(within))
         }
         PredicateV1::EvidenceEquals {
             fact_id,
             subject,
             expected,
             max_age_seconds,
+            qualifier_id,
         } => eval_evidence_equals(
             evidence,
             fact_id,
             subject.as_ref(),
             expected,
             *max_age_seconds,
+            qualifier_id.as_deref(),
             evaluation_time,
         ),
     }
@@ -366,33 +418,33 @@ impl Truth {
 /// Cardinality rule: the required fact must resolve to exactly one currently
 /// applicable value. Zero matching items, all-stale items, future-dated
 /// items, or conflicting values are all UNKNOWN with distinct details;
-/// identical duplicates from multiple sources are accepted.
+/// identical duplicates from multiple sources are accepted. When
+/// `qualifier_id` is set, items established by any other qualifier (or none)
+/// do not count as matching.
 fn eval_evidence_equals(
     evidence: Option<&EvidenceSetV1>,
     fact_id: &str,
     subject: Option<&SubjectV1>,
     expected: &EvidenceValueV1,
     max_age_seconds: Option<u64>,
+    qualifier_id: Option<&str>,
     evaluation_time: i64,
-) -> (Truth, Option<String>) {
+) -> PredEval {
     let Some(evidence) = evidence else {
-        return (
-            Truth::Unknown,
-            Some(format!(
-                "evidence for fact {fact_id:?} missing: no evidence supplied"
-            )),
-        );
+        return PredEval::unknown(format!(
+            "evidence for fact {fact_id:?} missing: no evidence supplied"
+        ));
     };
     let matching: Vec<&EvidenceItemV1> = evidence
         .items
         .iter()
         .filter(|item| item.fact_id == fact_id && item.subject.as_ref() == subject)
+        .filter(|item| {
+            qualifier_id.is_none_or(|qualifier| item.qualifier_id.as_deref() == Some(qualifier))
+        })
         .collect();
     if matching.is_empty() {
-        return (
-            Truth::Unknown,
-            Some(format!("evidence for fact {fact_id:?} missing")),
-        );
+        return PredEval::unknown(format!("evidence for fact {fact_id:?} missing"));
     }
     let fresh: Vec<&EvidenceItemV1> = matching
         .iter()
@@ -406,19 +458,23 @@ fn eval_evidence_equals(
         })
         .collect();
     if fresh.is_empty() {
-        return (
-            Truth::Unknown,
-            Some(format!("evidence for fact {fact_id:?} stale")),
-        );
+        return PredEval::unknown(format!("evidence for fact {fact_id:?} stale"));
     }
     let first = &fresh[0].value;
     if fresh.iter().any(|item| &item.value != first) {
-        return (
-            Truth::Unknown,
-            Some(format!("evidence for fact {fact_id:?} conflicting")),
-        );
+        return PredEval::unknown(format!("evidence for fact {fact_id:?} conflicting"));
     }
-    (Truth::from_bool(first == expected), None)
+    let item = fresh[0];
+    PredEval {
+        truth: Truth::from_bool(first == expected),
+        detail: None,
+        uses: vec![EvidenceRef {
+            fact_id: item.fact_id.clone(),
+            receipt_id: item.receipt_id.clone(),
+            qualifier_id: item.qualifier_id.clone(),
+            qualifier_revision: item.qualifier_revision.clone(),
+        }],
+    }
 }
 
 /// Minimal JSON-pointer resolution (`/a/b/0`) over effective MCP arguments.

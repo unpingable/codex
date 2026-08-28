@@ -28,6 +28,8 @@ use codex_external_reviewer::EvalDecisionV1;
 use codex_external_reviewer::EvidenceSetV1;
 use codex_external_reviewer::ExternalReviewer;
 use codex_external_reviewer::ExternalReviewerConfig;
+use codex_external_reviewer::NQ_RECEIPTS_SCHEMA_V1;
+use codex_external_reviewer::NqReceiptsFileV1;
 use codex_external_reviewer::ProfileReviewer;
 use codex_external_reviewer::ProfileStore;
 use codex_external_reviewer::ProfilesFileV1;
@@ -121,11 +123,20 @@ fn build_extensions(
     evidence: Option<EvidenceSetV1>,
     recorder: Arc<FinishRecorder>,
 ) -> Arc<ExtensionRegistry<Config>> {
+    build_extensions_full(socket_path, evidence, None, recorder)
+}
+
+fn build_extensions_full(
+    socket_path: PathBuf,
+    evidence: Option<EvidenceSetV1>,
+    evidence_error: Option<String>,
+    recorder: Arc<FinishRecorder>,
+) -> Arc<ExtensionRegistry<Config>> {
     let external = Arc::new(ExternalReviewer::<Config>::fixed(ExternalReviewerConfig {
         socket_path,
         timeout: REVIEW_TIMEOUT,
         evidence: evidence.map(Arc::new),
-        evidence_error: None,
+        evidence_error,
     }));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_dispatch_review_contributor(external.clone());
@@ -1450,5 +1461,700 @@ async fn mcp_profile_refuse_and_indeterminate_block_before_transport() -> Result
         }
         daemon.handle.abort();
     }
+    Ok(())
+}
+
+// --- NQ receipt-derived evidence through declarative profiles ---
+//
+// These tests run the same profiles and transport as the static-evidence
+// cases above, but the evidence bundle is produced by adapting real sealed
+// NQ claim-registry receipts (tests/fixtures/nq/, see its README for
+// provenance). The evaluator is unchanged; only the evidence producer is
+// the NQ adapter.
+
+/// Adapts real NQ receipt fixtures into an evidence set exactly as the
+/// configured `nq_receipts_file` producer does at thread start.
+fn nq_evidence(receipt_names: &[&str]) -> EvidenceSetV1 {
+    let receipts: Vec<Value> = receipt_names
+        .iter()
+        .map(|name| {
+            let resource = format!("tests/fixtures/nq/{name}.json");
+            let path = codex_utils_cargo_bin::find_resource!(resource)
+                .expect("NQ receipt fixture must resolve");
+            serde_json::from_str(&fs::read_to_string(path).expect("read NQ receipt fixture"))
+                .expect("NQ receipt fixture must parse")
+        })
+        .collect();
+    NqReceiptsFileV1::from_json(
+        &json!({
+            "schema": NQ_RECEIPTS_SCHEMA_V1,
+            "receipts": receipts,
+        })
+        .to_string(),
+    )
+    .and_then(|file| file.into_evidence_set())
+    .expect("NQ receipt fixtures must adapt")
+}
+
+/// Evidence requirement pinned to the NQ claim-registry qualifier: only
+/// facts derived from sealed NQ receipts for subject `repo:codex-test`
+/// count, so statically asserted facts cannot impersonate them.
+fn nq_repo_clean_requirement(max_age_seconds: Option<u64>) -> Value {
+    let mut predicate = json!({
+        "type": "evidence_equals",
+        "fact_id": "nq.repo_clean",
+        "subject": {"subject_type": "nq.subject", "subject_id": "repo:codex-test"},
+        "expected": true,
+        "qualifier_id": "claim_registry"
+    });
+    if let Some(max_age) = max_age_seconds {
+        predicate["max_age_seconds"] = json!(max_age);
+    }
+    json!({
+        "requirement_id": "R3-nq-repo-clean",
+        "description": "repository must be NQ-qualified clean for the test subject",
+        "predicate": predicate
+    })
+}
+
+/// The patch-repo-safe profile family with an additional NQ-qualified
+/// evidence obligation at the prepared stage.
+fn patch_repo_safe_nq_profile(root: &std::path::Path) -> Value {
+    let mut profile = patch_repo_safe_profile(root, false);
+    profile["profiles"][1]["requirements"]
+        .as_array_mut()
+        .expect("prepared requirements")
+        .push(json!({
+            "requirement_id": "R5-nq-repo-clean",
+            "description": "repository must be NQ-qualified clean for the test subject",
+            "predicate": {
+                "type": "evidence_equals",
+                "fact_id": "nq.repo_clean",
+                "subject": {"subject_type": "nq.subject", "subject_id": "repo:codex-test"},
+                "expected": true,
+                "qualifier_id": "claim_registry"
+            }
+        }));
+    profile
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_profile_nq_qualified_true_continues() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let daemon = start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
+        None
+    )])))
+    .await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&["receipt_repo_clean_verified"])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = test.workspace_path("nq-continued");
+    mount_exec(
+        &server,
+        "nq-exec-continue",
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    let EventMsg::ExecApprovalRequest(approval) = event else {
+        panic!(
+            "NQ-qualified Continue must not bypass native approval; evaluations: {:#?}",
+            lock(&daemon.reviewer.evaluations())
+        );
+    };
+    assert!(!effect_path.exists());
+
+    test.codex
+        .submit(Op::ExecApproval {
+            id: approval.effective_approval_id(),
+            turn_id: None,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert!(effect_path.exists());
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    assert_eq!(evaluations.len(), 1);
+    let result = &evaluations[0].result;
+    assert_eq!(result.decision, EvalDecisionV1::Continue);
+    assert_eq!(
+        result.satisfied,
+        vec!["R1-tool", "R2-source", "R3-nq-repo-clean"]
+    );
+    // The decision traces back to the exact NQ receipt that established it.
+    assert_eq!(result.evidence_used.len(), 1);
+    let used = &result.evidence_used[0];
+    assert_eq!(used.requirement_id, "R3-nq-repo-clean");
+    assert_eq!(used.fact_id, "nq.repo_clean");
+    let receipt_id = used.receipt_id.as_deref().expect("receipt identity");
+    assert!(receipt_id.starts_with("sha256:"), "{receipt_id}");
+    assert_eq!(used.qualifier_id.as_deref(), Some("claim_registry"));
+    assert_eq!(used.qualifier_revision.as_deref(), Some("2"));
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::Completed { success: true }]
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_profile_nq_qualified_false_refuses() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let daemon = start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
+        None
+    )])))
+    .await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&["receipt_repo_clean_not_verified"])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = test.workspace_path("nq-refused");
+    mount_exec(
+        &server,
+        "nq-exec-refuse",
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    let follow_up = mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(matches!(event, EventMsg::TurnComplete(_)));
+    assert!(!effect_path.exists());
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::DispatchReviewStopped {
+            outcome: ToolDispatchReviewOutcome::Refused,
+        }]
+    );
+    let feedback = serde_json::to_string(
+        &follow_up
+            .single_request()
+            .function_call_output("nq-exec-refuse"),
+    )?;
+    assert!(feedback.contains("R3-nq-repo-clean"), "{feedback}");
+    assert!(feedback.contains("refused"), "{feedback}");
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    let result = &evaluations[0].result;
+    assert_eq!(result.decision, EvalDecisionV1::Refuse);
+    assert_eq!(result.failed, vec!["R3-nq-repo-clean"]);
+    assert_eq!(
+        result.evidence_used.len(),
+        1,
+        "qualified false is evidence, not absence"
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_profile_nq_missing_or_cross_subject_evidence_is_indeterminate() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    for (case, receipt_names) in [
+        ("no NQ receipts", &[][..]),
+        // A receipt qualifying the fact for another subject must never
+        // satisfy this occurrence's subject.
+        (
+            "receipt for repo:other",
+            &["receipt_repo_clean_other_subject"][..],
+        ),
+    ] {
+        let server = responses::start_mock_server().await;
+        let daemon =
+            start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
+                None
+            )])))
+            .await?;
+        let recorder = Arc::new(FinishRecorder::default());
+        let test = test_codex()
+            .with_extensions(build_extensions(
+                daemon.socket_path.clone(),
+                Some(nq_evidence(receipt_names)),
+                recorder.clone(),
+            ))
+            .with_config(disable_hosted_tools)
+            .build_with_auto_env(&server)
+            .await?;
+        let effect_path = test.workspace_path("nq-indeterminate");
+        mount_exec(
+            &server,
+            "nq-exec-unknown",
+            &format!("touch {}", effect_path.display()),
+        )
+        .await;
+        let follow_up = mount_follow_up(&server).await;
+
+        start_command_turn(&test).await?;
+        let event = wait_for_event(&test.codex, |event| {
+            matches!(
+                event,
+                EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+            )
+        })
+        .await;
+        assert!(
+            matches!(event, EventMsg::TurnComplete(_)),
+            "{case}: unestablished NQ evidence must stop before native approval"
+        );
+        assert!(!effect_path.exists(), "{case}");
+        assert_eq!(
+            lock(&recorder.finishes).as_slice(),
+            [ToolCallOutcome::DispatchReviewStopped {
+                outcome: ToolDispatchReviewOutcome::Indeterminate,
+            }],
+            "{case}"
+        );
+        let feedback = serde_json::to_string(
+            &follow_up
+                .single_request()
+                .function_call_output("nq-exec-unknown"),
+        )?;
+        assert!(feedback.contains("indeterminate"), "{case}: {feedback}");
+        assert!(!feedback.contains("refused"), "{case}: {feedback}");
+        let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+        assert_eq!(
+            evaluations[0].result.decision,
+            EvalDecisionV1::Indeterminate,
+            "{case}"
+        );
+        assert!(
+            evaluations[0]
+                .result
+                .unresolved
+                .iter()
+                .any(|entry| entry.contains("missing")),
+            "{case}: {:?}",
+            evaluations[0].result.unresolved
+        );
+        daemon.handle.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_profile_nq_stale_evidence_is_indeterminate() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    // The stale fixture's observation is from 2020, far outside a one-hour
+    // freshness window regardless of when this test runs.
+    let daemon = start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
+        Some(3600)
+    )])))
+    .await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&["receipt_repo_clean_verified_stale"])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = test.workspace_path("nq-stale");
+    mount_exec(
+        &server,
+        "nq-exec-stale",
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(matches!(event, EventMsg::TurnComplete(_)));
+    assert!(!effect_path.exists());
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    assert_eq!(
+        evaluations[0].result.decision,
+        EvalDecisionV1::Indeterminate
+    );
+    assert!(
+        evaluations[0]
+            .result
+            .unresolved
+            .iter()
+            .any(|entry| entry.contains("stale")),
+        "stale NQ evidence is UNKNOWN, not FALSE: {:?}",
+        evaluations[0].result.unresolved
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prepared_patch_nq_qualified_true_continues_and_strong_add_lands() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let home = Arc::new(tempfile::tempdir()?);
+    let daemon = start_profile_daemon(patch_repo_safe_nq_profile(home.path())).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_home(home.clone())
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&["receipt_repo_clean_verified"])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = home.path().join("nq-strong-add.txt");
+    mount_patch(
+        &server,
+        "nq-patch-continue",
+        &add_patch(&effect_path, "nq approved"),
+    )
+    .await;
+    mount_follow_up(&server).await;
+
+    start_patch_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    let EventMsg::ApplyPatchApprovalRequest(approval) = event else {
+        panic!(
+            "NQ-qualified prepared Continue must not bypass native approval; evaluations: {:#?}",
+            lock(&daemon.reviewer.evaluations())
+        );
+    };
+    assert!(
+        !effect_path.exists(),
+        "filesystem must be unchanged while approval is pending"
+    );
+
+    test.codex
+        .submit(Op::PatchApproval {
+            id: approval.call_id,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert_eq!(fs::read_to_string(&effect_path)?, "nq approved\n");
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    assert_eq!(
+        evaluations
+            .iter()
+            .map(|record| record.occurrence.stage)
+            .collect::<Vec<_>>(),
+        vec![
+            ReviewStage::GenericToolProposal,
+            ReviewStage::PreparedApplyPatch
+        ]
+    );
+    let result = &evaluations[1].result;
+    assert_eq!(result.decision, EvalDecisionV1::Continue);
+    assert_eq!(
+        result.satisfied,
+        vec![
+            "R1-paths-within-repo",
+            "R2-no-delete",
+            "R3-no-move",
+            "R4-change-count",
+            "R5-nq-repo-clean"
+        ]
+    );
+    let used = result
+        .evidence_used
+        .iter()
+        .find(|used| used.requirement_id == "R5-nq-repo-clean")
+        .expect("the NQ requirement must record its evidence lineage");
+    assert!(
+        used.receipt_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("sha256:")),
+        "evaluation must trace requirement -> fact -> exact NQ receipt"
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+/// Mandatory progressive case: for one call, the generic profile continues
+/// on tool identity alone, then the prepared profile's NQ-qualified-false
+/// evidence reverses the same call before approval and effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_continue_then_prepared_nq_qualified_false_refuses_same_call() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let home = Arc::new(tempfile::tempdir()?);
+    let daemon = start_profile_daemon(patch_repo_safe_nq_profile(home.path())).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_home(home.clone())
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&["receipt_repo_clean_not_verified"])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = home.path().join("nq-refused-add.txt");
+    mount_patch(
+        &server,
+        "nq-patch-refuse",
+        &add_patch(&effect_path, "must not land"),
+    )
+    .await;
+    let follow_up = mount_follow_up(&server).await;
+
+    start_patch_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(
+        matches!(event, EventMsg::TurnComplete(_)),
+        "NQ-qualified false must stop the prepared stage before native approval"
+    );
+    assert!(!effect_path.exists());
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::ApplyPatchPreparedReviewStopped {
+            outcome: ApplyPatchPreparedReviewOutcome::Refused,
+        }],
+        "evaluations: {:#?}",
+        lock(&daemon.reviewer.evaluations())
+    );
+
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    assert_eq!(evaluations.len(), 2);
+    assert_eq!(
+        evaluations[0].occurrence.stage,
+        ReviewStage::GenericToolProposal
+    );
+    assert_eq!(
+        evaluations[1].occurrence.stage,
+        ReviewStage::PreparedApplyPatch
+    );
+    assert_eq!(
+        evaluations[0].occurrence.call_id, evaluations[1].occurrence.call_id,
+        "both stages review the same tool call"
+    );
+    assert_eq!(evaluations[0].occurrence.call_id, "nq-patch-refuse");
+    assert_ne!(
+        evaluations[0].request_id, evaluations[1].request_id,
+        "each review occurrence gets its own transport correlation id"
+    );
+    assert_eq!(evaluations[0].result.decision, EvalDecisionV1::Continue);
+    assert_eq!(evaluations[1].result.decision, EvalDecisionV1::Refuse);
+    assert_eq!(evaluations[1].result.failed, vec!["R5-nq-repo-clean"]);
+    let feedback = serde_json::to_string(
+        &follow_up
+            .single_request()
+            .custom_tool_call_output("nq-patch-refuse"),
+    )?;
+    assert!(feedback.contains("refused"), "{feedback}");
+    assert!(feedback.contains("R5-nq-repo-clean"), "{feedback}");
+    daemon.handle.abort();
+    Ok(())
+}
+
+/// Progressive Indeterminate: the generic stage continues; the prepared
+/// stage cannot establish its NQ evidence obligation, so the same call
+/// stops without approval or effect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn generic_continue_then_prepared_nq_missing_evidence_indeterminate_same_call() -> Result<()>
+{
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let home = Arc::new(tempfile::tempdir()?);
+    let daemon = start_profile_daemon(patch_repo_safe_nq_profile(home.path())).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_home(home.clone())
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            Some(nq_evidence(&[])),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = home.path().join("nq-unknown-add.txt");
+    mount_patch(
+        &server,
+        "nq-patch-unknown",
+        &add_patch(&effect_path, "must not land"),
+    )
+    .await;
+    let follow_up = mount_follow_up(&server).await;
+
+    start_patch_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ApplyPatchApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(
+        matches!(event, EventMsg::TurnComplete(_)),
+        "missing NQ evidence must stop the prepared stage before native approval"
+    );
+    assert!(!effect_path.exists());
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::ApplyPatchPreparedReviewStopped {
+            outcome: ApplyPatchPreparedReviewOutcome::Indeterminate,
+        }],
+        "evaluations: {:#?}",
+        lock(&daemon.reviewer.evaluations())
+    );
+
+    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
+    assert_eq!(evaluations.len(), 2);
+    assert_eq!(
+        evaluations[0].occurrence.call_id,
+        evaluations[1].occurrence.call_id
+    );
+    assert_eq!(evaluations[0].result.decision, EvalDecisionV1::Continue);
+    assert_eq!(
+        evaluations[1].result.decision,
+        EvalDecisionV1::Indeterminate
+    );
+    assert!(
+        evaluations[1]
+            .result
+            .unresolved
+            .iter()
+            .any(|entry| entry.starts_with("R5-nq-repo-clean") && entry.contains("missing")),
+        "{:?}",
+        evaluations[1].result.unresolved
+    );
+    let feedback = serde_json::to_string(
+        &follow_up
+            .single_request()
+            .custom_tool_call_output("nq-patch-unknown"),
+    )?;
+    assert!(feedback.contains("indeterminate"), "{feedback}");
+    assert!(
+        !feedback.contains("refused"),
+        "Indeterminate must not be reported as refusal: {feedback}"
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+/// An NQ receipts bundle the adapter rejects (for example an unsealed or
+/// malformed receipt) is evidence-production infrastructure failure: the
+/// occurrence fails closed as ReviewerFailed, never as Indeterminate, and
+/// there is no fallback to static evidence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nq_adapter_failure_is_reviewer_failed_not_indeterminate() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let daemon = start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
+        None
+    )])))
+    .await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    // Mirror of what the app-server wiring produces when
+    // `NqReceiptsFileV1::load_from_file(..).into_evidence_set()` rejects the
+    // configured bundle at thread start.
+    let test = test_codex()
+        .with_extensions(build_extensions_full(
+            daemon.socket_path.clone(),
+            None,
+            Some(
+                "NQ receipts file /nq/receipts.json: NQ receipt for claim \"repo_clean\" is not sealed"
+                    .to_string(),
+            ),
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let effect_path = test.workspace_path("nq-adapter-failed");
+    mount_exec(
+        &server,
+        "nq-exec-adapter-failure",
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(matches!(event, EventMsg::TurnComplete(_)));
+    assert!(!effect_path.exists());
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::DispatchReviewStopped {
+            outcome: ToolDispatchReviewOutcome::ReviewerFailed,
+        }],
+        "adapter failure is infrastructure failure, not an epistemic result"
+    );
+    assert!(
+        lock(&daemon.reviewer.evaluations()).is_empty(),
+        "the daemon never evaluates when evidence production failed"
+    );
+    daemon.handle.abort();
     Ok(())
 }

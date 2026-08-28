@@ -106,6 +106,9 @@ fn bool_fact(fact_id: &str, value: bool, observed_at: i64) -> EvidenceItemV1 {
         value: EvidenceValueV1::Bool(value),
         source_id: "test-source".to_string(),
         observed_at,
+        receipt_id: None,
+        qualifier_id: None,
+        qualifier_revision: None,
     }
 }
 
@@ -117,6 +120,7 @@ fn window_requirement(max_age_seconds: Option<u64>) -> RequirementV1 {
             subject: None,
             expected: EvidenceValueV1::Bool(true),
             max_age_seconds,
+            qualifier_id: None,
         },
     )
 }
@@ -194,6 +198,7 @@ fn three_valued_logic_holds() {
         subject: None,
         expected: EvidenceValueV1::Bool(true),
         max_age_seconds: None,
+        qualifier_id: None,
     };
     let action = generic_action("exec_command", ToolCallSourceV1::Direct);
     let case = |predicate: PredicateV1| {
@@ -469,6 +474,7 @@ fn subject_bound_evidence_matches_exact_subject() {
                 }),
                 expected: EvidenceValueV1::Bool(true),
                 max_age_seconds: Some(300),
+                qualifier_id: None,
             },
         )],
     );
@@ -482,6 +488,9 @@ fn subject_bound_evidence_matches_exact_subject() {
         value: EvidenceValueV1::Bool(true),
         source_id: "test".to_string(),
         observed_at: NOW - 10,
+        receipt_id: None,
+        qualifier_id: None,
+        qualifier_revision: None,
     };
     let right = evidence_set(vec![item("calendar:user@example.com")]);
     assert_eq!(
@@ -597,6 +606,9 @@ fn evaluation_is_deterministic_under_replay() {
             value: EvidenceValueV1::String("main".to_string()),
             source_id: "git".to_string(),
             observed_at: NOW - 20,
+            receipt_id: None,
+            qualifier_id: None,
+            qualifier_revision: None,
         },
     ]);
     // Serialize and re-parse every input to prove the decision depends only

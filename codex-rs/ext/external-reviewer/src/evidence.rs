@@ -55,6 +55,24 @@ pub struct EvidenceItemV1 {
     pub source_id: String,
     /// Unix seconds at which the source produced this fact.
     pub observed_at: i64,
+    /// Identity of the exact qualification receipt this fact derives from
+    /// (for example an NQ `content_hash`). `None` for facts asserted
+    /// directly by a source without a receipt artifact. Receipt identity is
+    /// provenance, not a verification result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_id: Option<String>,
+    /// Identity of the qualifier that established this fact (for example an
+    /// NQ evaluator name). Distinct from `source_id`, which names the system
+    /// that supplied the evidence bundle. Profile evidence predicates can
+    /// require a specific qualifier so one producer's facts cannot
+    /// impersonate another's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier_id: Option<String>,
+    /// Revision of the qualifier's contract. Required when `qualifier_id`
+    /// is present, so a decision can name the exact qualifier version that
+    /// established the fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier_revision: Option<String>,
 }
 
 /// Immutable set of evidence items supplied for review occurrences.
@@ -71,6 +89,12 @@ pub struct EvidenceSetV1 {
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{0}")]
 pub struct EvidenceError(String);
+
+impl EvidenceError {
+    pub(crate) fn new(message: String) -> Self {
+        Self(message)
+    }
+}
 
 impl EvidenceSetV1 {
     /// Parses and validates an evidence set from JSON text.
@@ -165,6 +189,23 @@ impl EvidenceSetV1 {
                     "evidence item {} has an empty subject component",
                     item.fact_id
                 )));
+            }
+            if item.receipt_id.as_deref() == Some("") {
+                return Err(EvidenceError(format!(
+                    "evidence item {} has an empty receipt_id",
+                    item.fact_id
+                )));
+            }
+            match (&item.qualifier_id, &item.qualifier_revision) {
+                (Some(qualifier_id), Some(qualifier_revision))
+                    if !qualifier_id.is_empty() && !qualifier_revision.is_empty() => {}
+                (None, None) => {}
+                _ => {
+                    return Err(EvidenceError(format!(
+                        "evidence item {} must carry qualifier_id and qualifier_revision together, both non-empty",
+                        item.fact_id
+                    )));
+                }
             }
         }
         Ok(())
