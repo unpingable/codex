@@ -1,19 +1,32 @@
 //! Spawns the shipped reference daemon binary and qualifies a real review
-//! round trip through the artifact operators would deploy.
+//! round trip through the artifact operators would deploy. As an integration
+//! test, Cargo exports `CARGO_BIN_EXE_codex-external-reviewer-daemon` built
+//! from the same sources, so the exercised binary can never be stale.
 
 use std::time::Duration;
 
-use crate::DaemonBehavior;
-use crate::DaemonConfig;
-use crate::ExternalReviewerClient;
-use crate::ExternalReviewerConfig;
-use crate::GenericToolProposalV1;
-use crate::ReviewAction;
-use crate::ReviewOccurrence;
-use crate::ReviewStage;
-use crate::ReviewVerdict;
-use crate::ToolCallSourceV1;
-use crate::ToolPayloadV1;
+use codex_external_reviewer::DaemonBehavior;
+use codex_external_reviewer::DaemonConfig;
+use codex_external_reviewer::ExternalReviewerClient;
+use codex_external_reviewer::ExternalReviewerConfig;
+use codex_external_reviewer::GenericToolProposalV1;
+use codex_external_reviewer::ReviewAction;
+use codex_external_reviewer::ReviewOccurrence;
+use codex_external_reviewer::ReviewStage;
+use codex_external_reviewer::ReviewVerdict;
+use codex_external_reviewer::ToolCallSourceV1;
+use codex_external_reviewer::ToolPayloadV1;
+
+/// Kill-on-drop guard so a failing assertion can never leak a daemon
+/// process (a leaked child holds the test harness's stdout pipe open).
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shipped_daemon_binary_serves_review_decisions() {
@@ -31,17 +44,20 @@ async fn shipped_daemon_binary_serves_review_decisions() {
 
     let binary =
         codex_utils_cargo_bin::cargo_bin("codex-external-reviewer-daemon").expect("daemon binary");
-    let mut child = std::process::Command::new(binary)
+    let child = std::process::Command::new(binary)
         .arg("--socket")
         .arg(&socket_path)
         .arg("--rules")
         .arg(&rules_path)
         .spawn()
         .expect("spawn daemon binary");
+    let _guard = ChildGuard(child);
 
     let client = ExternalReviewerClient::new(ExternalReviewerConfig {
         socket_path: socket_path.clone(),
         timeout: Duration::from_secs(5),
+        evidence: None,
+        evidence_error: None,
     });
     let occurrence = ReviewOccurrence {
         session_id: "session".to_string(),
@@ -78,7 +94,32 @@ async fn shipped_daemon_binary_serves_review_decisions() {
         }),
         "the shipped daemon binary must serve its configured decision"
     );
+}
 
-    child.kill().expect("kill daemon");
-    let _ = child.wait();
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shipped_daemon_binary_rejects_malformed_profiles_at_startup() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket_path = dir.path().join("reviewer.sock");
+    let profiles_path = dir.path().join("profiles.json");
+    std::fs::write(&profiles_path, "{not valid json").expect("write profiles");
+
+    let binary =
+        codex_utils_cargo_bin::cargo_bin("codex-external-reviewer-daemon").expect("daemon binary");
+    let output = std::process::Command::new(binary)
+        .arg("--socket")
+        .arg(&socket_path)
+        .arg("--profiles")
+        .arg(&profiles_path)
+        .output()
+        .expect("spawn daemon binary");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("invalid profiles"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !socket_path.exists(),
+        "a daemon with malformed profiles must not bind"
+    );
 }

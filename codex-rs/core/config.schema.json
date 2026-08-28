@@ -1184,6 +1184,10 @@
           "description": "Whether external review is enabled. Defaults to `false`.",
           "type": "boolean"
         },
+        "evidence_file": {
+          "description": "Optional JSON evidence file (`codex.review.evidence.v1`) attached to every review request. Loaded once per thread; never acquired from the environment. A malformed or untrusted file fails every occurrence closed as reviewer failure.",
+          "type": "string"
+        },
         "socket_path": {
           "description": "Unix socket path of the reviewer daemon. Required when `enabled`.",
           "type": "string"

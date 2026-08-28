@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde::Serialize;
 
+use crate::evidence::EvidenceSetV1;
+
 /// Only protocol version accepted by this implementation.
 pub const PROTOCOL_VERSION: &str = "codex.review.v1";
 
@@ -56,6 +58,12 @@ pub struct ReviewRequest {
     pub request_id: String,
     pub occurrence: ReviewOccurrence,
     pub action: ReviewAction,
+    /// Optional explicit evidence snapshot supplied by the caller. Additive
+    /// field of protocol `codex.review.v1`: peers that do not know it reject
+    /// the frame (fail closed), and peers that do accept its absence. The
+    /// evaluator never synthesizes evidence from occurrence fields.
+    #[serde(default)]
+    pub evidence: Option<EvidenceSetV1>,
 }
 
 impl ReviewRequest {
@@ -65,7 +73,13 @@ impl ReviewRequest {
             request_id,
             occurrence,
             action,
+            evidence: None,
         }
+    }
+
+    pub fn with_evidence(mut self, evidence: Option<EvidenceSetV1>) -> Self {
+        self.evidence = evidence;
+        self
     }
 }
 

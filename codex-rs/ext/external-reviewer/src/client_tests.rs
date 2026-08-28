@@ -37,6 +37,8 @@ fn client_for(socket_path: PathBuf, timeout: Duration) -> ExternalReviewerClient
     ExternalReviewerClient::new(ExternalReviewerConfig {
         socket_path,
         timeout,
+        evidence: None,
+        evidence_error: None,
     })
 }
 

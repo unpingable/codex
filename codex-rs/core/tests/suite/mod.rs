@@ -72,6 +72,8 @@ mod extension_sandbox;
 mod external_auth;
 #[cfg(not(target_os = "windows"))]
 mod external_reviewer;
+#[cfg(not(target_os = "windows"))]
+mod external_reviewer_admissibility;
 mod fork_thread;
 mod git_enrichment;
 mod guardian_mcp_elicitation;

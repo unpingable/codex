@@ -164,6 +164,11 @@ pub struct ExternalReviewerToml {
     pub socket_path: Option<String>,
     /// Bound on one review round trip, in milliseconds. Defaults to 30000.
     pub timeout_ms: Option<u64>,
+    /// Optional JSON evidence file (`codex.review.evidence.v1`) attached to
+    /// every review request. Loaded once per thread; never acquired from the
+    /// environment. A malformed or untrusted file fails every occurrence
+    /// closed as reviewer failure.
+    pub evidence_file: Option<String>,
 }
 
 /// Base config deserialized from ~/.codex/config.toml.

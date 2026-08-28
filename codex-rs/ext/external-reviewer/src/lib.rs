@@ -14,13 +14,13 @@
 
 mod client;
 mod daemon;
+mod evaluator;
+mod evidence;
 mod framing;
+mod profile;
+mod profile_daemon;
 mod protocol;
 mod reviewer;
-
-#[cfg(test)]
-#[path = "daemon_binary_tests.rs"]
-mod daemon_binary_tests;
 
 pub use client::DEFAULT_REVIEW_TIMEOUT;
 pub use client::ExternalReviewerClient;
@@ -32,6 +32,26 @@ pub use daemon::DaemonConfig;
 pub use daemon::DaemonRule;
 pub use daemon::ReferenceReviewer;
 pub use daemon::serve_for_test;
+pub use evaluator::EvalDecisionV1;
+pub use evaluator::EvaluationResultV1;
+pub use evaluator::Truth;
+pub use evaluator::evaluate;
+pub use evidence::EvidenceError;
+pub use evidence::EvidenceItemV1;
+pub use evidence::EvidenceSetV1;
+pub use evidence::EvidenceValueV1;
+pub use evidence::SubjectV1;
+pub use profile::AdmissibilityProfileV1;
+pub use profile::PredicateV1;
+pub use profile::ProfileError;
+pub use profile::ProfileSelection;
+pub use profile::ProfileStore;
+pub use profile::ProfilesFileV1;
+pub use profile::RequirementV1;
+pub use profile::ToolSourceClassV1;
+pub use profile_daemon::EvaluationRecordV1;
+pub use profile_daemon::ProfileReviewer;
+pub use profile_daemon::serve_profiles_for_test;
 pub use protocol::GenericToolProposalV1;
 pub use protocol::MAX_REASON_CHARS;
 pub use protocol::MAX_REQUEST_FRAME_BYTES;

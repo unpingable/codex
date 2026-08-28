@@ -134,6 +134,8 @@ fn build_extensions(
     let external = Arc::new(ExternalReviewer::<Config>::fixed(ExternalReviewerConfig {
         socket_path,
         timeout,
+        evidence: None,
+        evidence_error: None,
     }));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_dispatch_review_contributor(external.clone());
@@ -991,6 +993,8 @@ async fn external_review_round_trip_latency_is_bounded() -> Result<()> {
     let client = ExternalReviewerClient::new(ExternalReviewerConfig {
         socket_path: daemon.socket_path.clone(),
         timeout: REVIEW_TIMEOUT,
+        evidence: None,
+        evidence_error: None,
     });
     let occurrence = |stage| codex_external_reviewer::ReviewOccurrence {
         session_id: "session".to_string(),

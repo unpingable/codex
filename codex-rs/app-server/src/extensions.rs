@@ -113,12 +113,25 @@ where
             return None;
         }
         let socket_path = reviewer.socket_path.as_ref()?;
+        let (evidence, evidence_error) = match reviewer.evidence_file.as_ref() {
+            Some(path) => {
+                match codex_external_reviewer::EvidenceSetV1::load_from_file(std::path::Path::new(
+                    path,
+                )) {
+                    Ok(set) => (Some(std::sync::Arc::new(set)), None),
+                    Err(error) => (None, Some(error.to_string())),
+                }
+            }
+            None => (None, None),
+        };
         Some(codex_external_reviewer::ExternalReviewerConfig {
             socket_path: std::path::PathBuf::from(socket_path),
             timeout: reviewer
                 .timeout_ms
                 .map(Duration::from_millis)
                 .unwrap_or(codex_external_reviewer::DEFAULT_REVIEW_TIMEOUT),
+            evidence,
+            evidence_error,
         })
     });
     codex_web_search_extension::install(&mut builder, auth_manager.clone());

@@ -11,11 +11,14 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UnixStream;
 use tracing::debug;
 use uuid::Uuid;
+
+use crate::evidence::EvidenceSetV1;
 
 use crate::framing;
 use crate::protocol::MAX_REQUEST_FRAME_BYTES;
@@ -60,6 +63,13 @@ pub struct ExternalReviewerConfig {
     pub socket_path: PathBuf,
     /// Bound on one review round trip, including connection setup.
     pub timeout: Duration,
+    /// Immutable evidence snapshot attached to every review request. Loaded
+    /// from explicit configuration; never acquired from the environment.
+    pub evidence: Option<Arc<EvidenceSetV1>>,
+    /// Set when a configured evidence file failed to load. Every occurrence
+    /// then fails closed as reviewer infrastructure failure instead of being
+    /// evaluated without the configured evidence.
+    pub evidence_error: Option<String>,
 }
 
 /// Client that submits review occurrences to a local reviewer daemon.
@@ -81,7 +91,13 @@ impl ExternalReviewerClient {
         occurrence: ReviewOccurrence,
         action: ReviewAction,
     ) -> Result<ReviewVerdict, ReviewTransportError> {
-        let request = ReviewRequest::new(Uuid::new_v4().to_string(), occurrence, action);
+        if let Some(error) = &self.config.evidence_error {
+            return Err(ReviewTransportError::new(format!(
+                "configured external reviewer evidence is invalid: {error}"
+            )));
+        }
+        let request = ReviewRequest::new(Uuid::new_v4().to_string(), occurrence, action)
+            .with_evidence(self.config.evidence.as_deref().cloned());
         let payload = serde_json::to_vec(&request).map_err(|error| {
             ReviewTransportError::new(format!("failed to serialize review request: {error}"))
         })?;
