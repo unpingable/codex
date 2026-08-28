@@ -66,7 +66,12 @@ fn decide(behavior: DaemonBehavior) -> DaemonConfig {
 #[tokio::test]
 async fn continue_refuse_and_indeterminate_survive_the_wire() {
     for (behavior, expected) in [
-        (DaemonBehavior::Continue, ReviewVerdict::Continue),
+        (
+            DaemonBehavior::Continue,
+            ReviewVerdict::Continue {
+                admissibility: None,
+            },
+        ),
         (
             DaemonBehavior::Refuse {
                 reason: "no".to_string(),
@@ -196,7 +201,12 @@ async fn daemon_death_between_requests_fails_closed_and_restart_recovers() {
         .review(sample_occurrence(), sample_action())
         .await
         .unwrap();
-    assert_eq!(verdict, ReviewVerdict::Continue);
+    assert_eq!(
+        verdict,
+        ReviewVerdict::Continue {
+            admissibility: None
+        }
+    );
 
     // Daemon dies: the next configured review fails closed.
     handle.abort();
@@ -214,7 +224,12 @@ async fn daemon_death_between_requests_fails_closed_and_restart_recovers() {
         .review(sample_occurrence(), sample_action())
         .await
         .unwrap();
-    assert_eq!(verdict, ReviewVerdict::Continue);
+    assert_eq!(
+        verdict,
+        ReviewVerdict::Continue {
+            admissibility: None
+        }
+    );
     restarted.abort();
 }
 

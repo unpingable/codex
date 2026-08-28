@@ -1,9 +1,12 @@
+mod admissibility;
 mod capabilities;
 mod contributors;
 mod registry;
 mod state;
 mod user_instructions;
 
+pub use admissibility::AdmissibilityEvidenceUseV1;
+pub use admissibility::AdmissibilityReceiptV1;
 pub use capabilities::AgentSpawnFuture;
 pub use capabilities::AgentSpawner;
 pub use capabilities::ConversationHistorySnapshot;

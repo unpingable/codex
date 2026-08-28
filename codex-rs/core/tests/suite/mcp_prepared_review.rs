@@ -101,8 +101,8 @@ impl TestReviewer {
 
     fn continue_only() -> Self {
         Self::new(
-            Ok(ToolDispatchReviewDecision::Continue),
-            Ok(McpPreparedReviewDecision::Continue),
+            Ok(ToolDispatchReviewDecision::continue_plain()),
+            Ok(McpPreparedReviewDecision::continue_plain()),
         )
     }
 }
@@ -416,7 +416,7 @@ async fn prepared_refuse_stops_before_approval_and_transport() -> Result<()> {
     )
     .await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
         Ok(McpPreparedReviewDecision::Refuse {
             reason: "calendar writes are inadmissible today".to_string(),
         }),
@@ -467,7 +467,7 @@ async fn prepared_indeterminate_stops_before_approval_and_transport() -> Result<
     )
     .await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
         Ok(McpPreparedReviewDecision::Indeterminate {
             reason: "connector policy evidence unavailable".to_string(),
         }),
@@ -506,7 +506,7 @@ async fn prepared_reviewer_failure_stops_fail_closed() -> Result<()> {
     )
     .await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
         Err(McpPreparedReviewError::new("reviewer daemon unavailable")),
     ));
     let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
@@ -546,7 +546,7 @@ async fn dispatch_refuse_precedes_mcp_preparation() -> Result<()> {
         Ok(ToolDispatchReviewDecision::Refuse {
             reason: "generic policy stop".to_string(),
         }),
-        Ok(McpPreparedReviewDecision::Continue),
+        Ok(McpPreparedReviewDecision::continue_plain()),
     ));
     let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
         .with_extensions(extensions(reviewer.clone()))

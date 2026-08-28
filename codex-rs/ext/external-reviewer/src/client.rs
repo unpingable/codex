@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use codex_extension_api::AdmissibilityReceiptV1;
 use tokio::net::UnixStream;
 use tracing::debug;
 use uuid::Uuid;
@@ -29,6 +30,7 @@ use crate::protocol::ReviewDecisionV1;
 use crate::protocol::ReviewOccurrence;
 use crate::protocol::ReviewRequest;
 use crate::protocol::ReviewResponse;
+use crate::receipt::WireAdmissibilityReceiptV1;
 
 /// Default bound on one review round trip.
 pub const DEFAULT_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
@@ -36,9 +38,18 @@ pub const DEFAULT_REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 /// Decision returned by the external reviewer for one occurrence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReviewVerdict {
-    Continue,
-    Refuse { reason: String },
-    Indeterminate { reason: String },
+    Continue {
+        /// Receipt of the exact admissibility determination, when the
+        /// reviewer evaluated a profile and attached one. Absence is not an
+        /// error at this layer.
+        admissibility: Option<AdmissibilityReceiptV1>,
+    },
+    Refuse {
+        reason: String,
+    },
+    Indeterminate {
+        reason: String,
+    },
 }
 
 /// Reviewer infrastructure failure; always fails closed for the occurrence.
@@ -175,7 +186,11 @@ impl ExternalReviewerClient {
             ));
         }
         Ok(match response.decision {
-            ReviewDecisionV1::Continue => ReviewVerdict::Continue,
+            ReviewDecisionV1::Continue => ReviewVerdict::Continue {
+                admissibility: response
+                    .admissibility
+                    .map(WireAdmissibilityReceiptV1::into_receipt),
+            },
             ReviewDecisionV1::Refuse { reason } => ReviewVerdict::Refuse { reason },
             ReviewDecisionV1::Indeterminate { reason } => ReviewVerdict::Indeterminate { reason },
         })

@@ -313,20 +313,30 @@ impl<C: Sync> ExtensionRegistry<C> {
     ///
     /// All contributors must return `Continue` for normal Codex handling to
     /// proceed. An empty reviewer set therefore preserves existing behavior.
+    /// When several contributors continue, the first `Continue` carrying an
+    /// admissibility receipt supplies the returned receipt; later receipts
+    /// are dropped.
     pub async fn review_tool_dispatch(
         &self,
         input: &ToolDispatchReviewInput<'_>,
     ) -> Result<ToolDispatchReviewDecision, ToolDispatchReviewError> {
+        let mut admissibility = None;
         for contributor in &self.tool_dispatch_review_contributors {
             let decision = contributor.review(input).await?;
             match decision {
-                ToolDispatchReviewDecision::Continue => {}
+                ToolDispatchReviewDecision::Continue {
+                    admissibility: next,
+                } => {
+                    if admissibility.is_none() {
+                        admissibility = next;
+                    }
+                }
                 ToolDispatchReviewDecision::Refuse { .. }
                 | ToolDispatchReviewDecision::Indeterminate { .. } => return Ok(decision),
             }
         }
 
-        Ok(ToolDispatchReviewDecision::Continue)
+        Ok(ToolDispatchReviewDecision::Continue { admissibility })
     }
 
     /// Whether dispatch-review envelope construction is needed.
@@ -338,20 +348,30 @@ impl<C: Sync> ExtensionRegistry<C> {
     ///
     /// All contributors must return `Continue` for native approval and
     /// execution to proceed. An empty reviewer set preserves existing behavior.
+    /// When several contributors continue, the first `Continue` carrying an
+    /// admissibility receipt supplies the returned receipt; later receipts
+    /// are dropped.
     pub async fn review_prepared_apply_patch(
         &self,
         input: &ApplyPatchPreparedReviewInput<'_>,
     ) -> Result<ApplyPatchPreparedReviewDecision, ApplyPatchPreparedReviewError> {
+        let mut admissibility = None;
         for contributor in &self.apply_patch_prepared_review_contributors {
             let decision = contributor.review(input).await?;
             match decision {
-                ApplyPatchPreparedReviewDecision::Continue => {}
+                ApplyPatchPreparedReviewDecision::Continue {
+                    admissibility: next,
+                } => {
+                    if admissibility.is_none() {
+                        admissibility = next;
+                    }
+                }
                 ApplyPatchPreparedReviewDecision::Refuse { .. }
                 | ApplyPatchPreparedReviewDecision::Indeterminate { .. } => return Ok(decision),
             }
         }
 
-        Ok(ApplyPatchPreparedReviewDecision::Continue)
+        Ok(ApplyPatchPreparedReviewDecision::Continue { admissibility })
     }
 
     /// Whether prepared-patch review envelope construction is needed.
@@ -363,20 +383,30 @@ impl<C: Sync> ExtensionRegistry<C> {
     ///
     /// All contributors must return `Continue` for native approval and
     /// transport to proceed. An empty reviewer set preserves existing behavior.
+    /// When several contributors continue, the first `Continue` carrying an
+    /// admissibility receipt supplies the returned receipt; later receipts
+    /// are dropped.
     pub async fn review_prepared_mcp_call(
         &self,
         input: &McpPreparedReviewInput<'_>,
     ) -> Result<McpPreparedReviewDecision, McpPreparedReviewError> {
+        let mut admissibility = None;
         for contributor in &self.mcp_prepared_review_contributors {
             let decision = contributor.review(input).await?;
             match decision {
-                McpPreparedReviewDecision::Continue => {}
+                McpPreparedReviewDecision::Continue {
+                    admissibility: next,
+                } => {
+                    if admissibility.is_none() {
+                        admissibility = next;
+                    }
+                }
                 McpPreparedReviewDecision::Refuse { .. }
                 | McpPreparedReviewDecision::Indeterminate { .. } => return Ok(decision),
             }
         }
 
-        Ok(McpPreparedReviewDecision::Continue)
+        Ok(McpPreparedReviewDecision::Continue { admissibility })
     }
 
     /// Whether prepared-MCP-call review envelope construction is needed.

@@ -32,6 +32,7 @@ use crate::protocol::ReviewDecisionV1;
 use crate::protocol::ReviewOccurrence;
 use crate::protocol::ReviewRequest;
 use crate::protocol::ReviewResponse;
+use crate::receipt::WireAdmissibilityReceiptV1;
 
 /// One recorded evaluation, keyed to the exact review occurrence.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +42,9 @@ pub struct EvaluationRecordV1 {
     pub evidence_set_id: Option<String>,
     pub evaluation_time: i64,
     pub result: EvaluationResultV1,
+    /// Receipt referencing the exact determination; present when a profile
+    /// was selected and evaluated, absent for selection non-results.
+    pub admissibility: Option<WireAdmissibilityReceiptV1>,
 }
 
 /// Deterministic reviewer daemon: profile store in, typed decision out.
@@ -71,32 +75,45 @@ impl ProfileReviewer {
             .map(|duration| duration.as_secs() as i64)
             .unwrap_or_default();
         let evidence = request.evidence.as_ref();
-        let result = match self.store.select(request.occurrence.stage) {
-            (ProfileSelection::Selected, Some(profile)) => {
-                evaluator::evaluate(profile, &request.action, evidence, evaluation_time)
-            }
-            (ProfileSelection::NoApplicableProfile, _) => selection_result(
-                request,
-                format!(
-                    "no applicable profile for stage {:?}",
-                    request.occurrence.stage
-                ),
+        let (result, evaluated_profile) = match self.store.select(request.occurrence.stage) {
+            (ProfileSelection::Selected, Some(profile)) => (
+                evaluator::evaluate(profile, &request.action, evidence, evaluation_time),
+                true,
             ),
-            (ProfileSelection::Ambiguous, _) => selection_result(
-                request,
-                format!(
-                    "multiple profiles apply to stage {:?}; refusing to combine implicitly",
-                    request.occurrence.stage
+            (ProfileSelection::NoApplicableProfile, _) => (
+                selection_result(
+                    request,
+                    format!(
+                        "no applicable profile for stage {:?}",
+                        request.occurrence.stage
+                    ),
                 ),
+                false,
+            ),
+            (ProfileSelection::Ambiguous, _) => (
+                selection_result(
+                    request,
+                    format!(
+                        "multiple profiles apply to stage {:?}; refusing to combine implicitly",
+                        request.occurrence.stage
+                    ),
+                ),
+                false,
             ),
             (ProfileSelection::Selected, None) => unreachable!("selected implies a profile"),
         };
+        // The receipt references the exact determination regardless of its
+        // decision; a Continue, Refuse, or Indeterminate all name the same
+        // evaluation they were derived from.
+        let admissibility = evaluated_profile
+            .then(|| WireAdmissibilityReceiptV1::from_evaluation(&result, evaluation_time));
         EvaluationRecordV1 {
             request_id: request.request_id.clone(),
             occurrence: request.occurrence.clone(),
             evidence_set_id: evidence.map(|set| set.evidence_set_id.clone()),
             evaluation_time,
             result,
+            admissibility,
         }
     }
 
@@ -181,11 +198,13 @@ impl ProfileReviewer {
                 reason: record.result.reason.clone(),
             },
         };
+        let admissibility = record.admissibility.clone();
         self.evaluations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(record);
-        let response = ReviewResponse::new(request.request_id.clone(), decision);
+        let response = ReviewResponse::new(request.request_id.clone(), decision)
+            .with_admissibility(admissibility);
         framing::write_frame(
             &mut stream,
             &serde_json::to_vec(&response)?,
@@ -222,3 +241,7 @@ pub async fn serve_profiles_for_test(
     let handle = reviewer.clone().serve(&socket_path).await?;
     Ok((reviewer, socket_path, handle))
 }
+
+#[cfg(test)]
+#[path = "profile_daemon_tests.rs"]
+mod tests;

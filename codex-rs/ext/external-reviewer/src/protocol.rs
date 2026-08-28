@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::evidence::EvidenceSetV1;
+use crate::receipt::WireAdmissibilityReceiptV1;
 
 /// Only protocol version accepted by this implementation.
 pub const PROTOCOL_VERSION: &str = "codex.review.v1";
@@ -263,6 +264,13 @@ pub struct ReviewResponse {
     pub protocol: String,
     pub request_id: String,
     pub decision: ReviewDecisionV1,
+    /// Optional admissibility receipt, present when the daemon derived the
+    /// decision by evaluating a profile. Additive field of protocol
+    /// `codex.review.v1`: peers that do not know it reject the frame (fail
+    /// closed), and peers that do accept its absence. The receipt only
+    /// references the exact determination; it grants nothing.
+    #[serde(default)]
+    pub admissibility: Option<WireAdmissibilityReceiptV1>,
 }
 
 impl ReviewResponse {
@@ -271,7 +279,13 @@ impl ReviewResponse {
             protocol: PROTOCOL_VERSION.to_string(),
             request_id,
             decision,
+            admissibility: None,
         }
+    }
+
+    pub fn with_admissibility(mut self, admissibility: Option<WireAdmissibilityReceiptV1>) -> Self {
+        self.admissibility = admissibility;
+        self
     }
 }
 

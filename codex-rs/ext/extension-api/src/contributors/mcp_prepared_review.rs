@@ -7,6 +7,7 @@ use codex_config::types::AppToolApproval;
 use codex_protocol::models::PermissionProfile;
 use codex_tools::ToolName;
 
+use crate::AdmissibilityReceiptV1;
 use crate::ExtensionData;
 
 /// Future returned by a prepared MCP-call review contributor.
@@ -18,7 +19,14 @@ pub type McpPreparedReviewFuture<'a> = Pin<
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum McpPreparedReviewDecision {
     /// Continue into native approval and transport. This does not grant approval.
-    Continue,
+    ///
+    /// Carries the admissibility receipt when the reviewer evaluated a
+    /// profile; the receipt only references that exact determination.
+    Continue {
+        /// Receipt of the exact admissibility determination, when the
+        /// reviewer produced one. Absence is not an error.
+        admissibility: Option<AdmissibilityReceiptV1>,
+    },
     /// Do not execute because the prepared MCP call is inadmissible.
     Refuse {
         /// Explanation suitable for model-facing feedback and diagnostics.
@@ -29,6 +37,15 @@ pub enum McpPreparedReviewDecision {
         /// Explanation suitable for model-facing feedback and diagnostics.
         reason: String,
     },
+}
+
+impl McpPreparedReviewDecision {
+    /// Continue without an admissibility receipt.
+    pub fn continue_plain() -> Self {
+        Self::Continue {
+            admissibility: None,
+        }
+    }
 }
 
 /// Infrastructure failure returned by a configured prepared-MCP-call reviewer.

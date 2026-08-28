@@ -94,6 +94,41 @@ fn response_round_trip_for_every_decision() {
 }
 
 #[test]
+fn response_without_admissibility_deserializes_as_none() {
+    // The field is additive: responses from daemons that predate it must
+    // still parse.
+    let value = serde_json::json!({
+        "protocol": PROTOCOL_VERSION,
+        "request_id": "request-1",
+        "decision": {"type": "continue"},
+    });
+    let response: ReviewResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(response.admissibility, None);
+}
+
+#[test]
+fn response_round_trip_with_admissibility_receipt() {
+    let receipt = crate::receipt::WireAdmissibilityReceiptV1 {
+        profile_id: "profile-1".to_string(),
+        profile_revision: "rev-A".to_string(),
+        evaluation_time: 42,
+        evidence_used: vec![crate::receipt::WireAdmissibilityEvidenceUseV1 {
+            requirement_id: "req-1".to_string(),
+            fact_id: "fact-1".to_string(),
+            receipt_id: Some(format!("sha256:{}", "a".repeat(64))),
+            qualifier_id: None,
+            qualifier_revision: Some("rev-1".to_string()),
+        }],
+        receipt_digest: format!("sha256:{}", "b".repeat(64)),
+    };
+    let response = ReviewResponse::new("request-1".to_string(), ReviewDecisionV1::Continue)
+        .with_admissibility(Some(receipt));
+    let bytes = serde_json::to_vec(&response).unwrap();
+    let decoded: ReviewResponse = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(decoded, response);
+}
+
+#[test]
 fn reason_bound_counts_characters() {
     let within = ReviewDecisionV1::Refuse {
         reason: "x".repeat(MAX_REASON_CHARS),

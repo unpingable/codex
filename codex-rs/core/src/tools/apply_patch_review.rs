@@ -127,7 +127,7 @@ pub(crate) async fn review_prepared_apply_patch(
     };
 
     match extensions.review_prepared_apply_patch(&input).await {
-        Ok(ApplyPatchPreparedReviewDecision::Continue) => Ok(()),
+        Ok(ApplyPatchPreparedReviewDecision::Continue { .. }) => Ok(()),
         Ok(ApplyPatchPreparedReviewDecision::Refuse { reason }) => {
             Err(ApplyPatchPreparedReviewStop::Refused { reason })
         }

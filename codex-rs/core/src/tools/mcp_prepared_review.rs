@@ -107,7 +107,7 @@ pub(crate) async fn review_prepared_mcp_call(
     };
 
     match extensions.review_prepared_mcp_call(&input).await {
-        Ok(McpPreparedReviewDecision::Continue) => Ok(()),
+        Ok(McpPreparedReviewDecision::Continue { .. }) => Ok(()),
         Ok(McpPreparedReviewDecision::Refuse { reason }) => {
             Err(McpPreparedReviewStop::Refused { reason })
         }

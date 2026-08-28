@@ -7,6 +7,7 @@ use codex_protocol::models::PermissionProfile;
 use codex_tools::ToolName;
 use codex_utils_path_uri::PathUri;
 
+use crate::AdmissibilityReceiptV1;
 use crate::ExtensionData;
 
 /// Future returned by a prepared `apply_patch` review contributor.
@@ -22,7 +23,14 @@ pub type ApplyPatchPreparedReviewFuture<'a> = Pin<
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplyPatchPreparedReviewDecision {
     /// Continue into native approval and execution. This does not grant approval.
-    Continue,
+    ///
+    /// Carries the admissibility receipt when the reviewer evaluated a
+    /// profile; the receipt only references that exact determination.
+    Continue {
+        /// Receipt of the exact admissibility determination, when the
+        /// reviewer produced one. Absence is not an error.
+        admissibility: Option<AdmissibilityReceiptV1>,
+    },
     /// Do not execute because the prepared patch is inadmissible.
     Refuse {
         /// Explanation suitable for model-facing feedback and diagnostics.
@@ -33,6 +41,15 @@ pub enum ApplyPatchPreparedReviewDecision {
         /// Explanation suitable for model-facing feedback and diagnostics.
         reason: String,
     },
+}
+
+impl ApplyPatchPreparedReviewDecision {
+    /// Continue without an admissibility receipt.
+    pub fn continue_plain() -> Self {
+        Self::Continue {
+            admissibility: None,
+        }
+    }
 }
 
 /// Infrastructure failure returned by a configured prepared-patch reviewer.

@@ -7,6 +7,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolPayload;
 use codex_utils_path_uri::PathUri;
 
+use crate::AdmissibilityReceiptV1;
 use crate::ExtensionData;
 
 /// Future returned by a tool-dispatch review contributor.
@@ -22,7 +23,14 @@ pub type ToolDispatchReviewFuture<'a> = Pin<
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToolDispatchReviewDecision {
     /// Continue into normal Codex handling. This does not grant approval.
-    Continue,
+    ///
+    /// Carries the admissibility receipt when the reviewer evaluated a
+    /// profile; the receipt only references that exact determination.
+    Continue {
+        /// Receipt of the exact admissibility determination, when the
+        /// reviewer produced one. Absence is not an error.
+        admissibility: Option<AdmissibilityReceiptV1>,
+    },
     /// Do not execute this invocation because the reviewer found it inadmissible.
     Refuse {
         /// Explanation suitable for model-facing feedback and diagnostics.
@@ -33,6 +41,15 @@ pub enum ToolDispatchReviewDecision {
         /// Explanation suitable for model-facing feedback and diagnostics.
         reason: String,
     },
+}
+
+impl ToolDispatchReviewDecision {
+    /// Continue without an admissibility receipt.
+    pub fn continue_plain() -> Self {
+        Self::Continue {
+            admissibility: None,
+        }
+    }
 }
 
 /// Infrastructure failure returned by a configured dispatch reviewer.

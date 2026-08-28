@@ -101,7 +101,7 @@ pub(crate) async fn review_tool_dispatch(
     };
 
     match extensions.review_tool_dispatch(&input).await {
-        Ok(ToolDispatchReviewDecision::Continue) => Ok(()),
+        Ok(ToolDispatchReviewDecision::Continue { .. }) => Ok(()),
         Ok(ToolDispatchReviewDecision::Refuse { reason }) => {
             Err(DispatchReviewStop::Refused { reason })
         }

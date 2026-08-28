@@ -12,6 +12,7 @@
 //! used for qualification; real review policy lives in future services that
 //! speak the same protocol.
 
+mod canonical;
 mod client;
 mod daemon;
 mod evaluator;
@@ -21,8 +22,11 @@ mod nq_adapter;
 mod profile;
 mod profile_daemon;
 mod protocol;
+mod receipt;
 mod reviewer;
 
+pub use canonical::canonical_json;
+pub use canonical::sha256_digest;
 pub use client::DEFAULT_REVIEW_TIMEOUT;
 pub use client::ExternalReviewerClient;
 pub use client::ExternalReviewerConfig;
@@ -43,6 +47,9 @@ pub use evidence::EvidenceItemV1;
 pub use evidence::EvidenceSetV1;
 pub use evidence::EvidenceValueV1;
 pub use evidence::SubjectV1;
+pub use framing::FrameError;
+pub use framing::read_frame;
+pub use framing::write_frame;
 pub use nq_adapter::NQ_RECEIPT_SCHEMA_V1;
 pub use nq_adapter::NQ_RECEIPTS_SCHEMA_V1;
 pub use nq_adapter::NqReceiptsFileV1;
@@ -58,21 +65,28 @@ pub use profile::ToolSourceClassV1;
 pub use profile_daemon::EvaluationRecordV1;
 pub use profile_daemon::ProfileReviewer;
 pub use profile_daemon::serve_profiles_for_test;
+pub use protocol::EnvironmentStateV1;
 pub use protocol::GenericToolProposalV1;
 pub use protocol::MAX_REASON_CHARS;
 pub use protocol::MAX_REQUEST_FRAME_BYTES;
 pub use protocol::MAX_RESPONSE_FRAME_BYTES;
+pub use protocol::McpToolAnnotationsV1;
 pub use protocol::PROTOCOL_VERSION;
+pub use protocol::PatchApprovalRequirementV1;
+pub use protocol::PatchUpdateModeV1;
 pub use protocol::PreparedApplyPatchV1;
 pub use protocol::PreparedMcpCallV1;
 pub use protocol::PreparedPatchChangeV1;
 pub use protocol::ReviewAction;
 pub use protocol::ReviewDecisionV1;
+pub use protocol::ReviewEnvironmentV1;
 pub use protocol::ReviewOccurrence;
 pub use protocol::ReviewRequest;
 pub use protocol::ReviewResponse;
 pub use protocol::ReviewStage;
 pub use protocol::ToolCallSourceV1;
 pub use protocol::ToolPayloadV1;
+pub use receipt::WireAdmissibilityEvidenceUseV1;
+pub use receipt::WireAdmissibilityReceiptV1;
 pub use reviewer::ExternalReviewer;
 pub use reviewer::install;

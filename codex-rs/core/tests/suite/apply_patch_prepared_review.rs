@@ -207,8 +207,8 @@ async fn prepared_continue_preserves_native_approval_before_effect() -> Result<(
 
     let server = responses::start_mock_server().await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
-        Ok(ApplyPatchPreparedReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
+        Ok(ApplyPatchPreparedReviewDecision::continue_plain()),
     ));
     let test = test_codex()
         .with_extensions(extensions(reviewer.clone()))
@@ -276,8 +276,8 @@ async fn prepared_review_does_not_bind_execution_to_the_verified_state() -> Resu
 
     let server = responses::start_mock_server().await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
-        Ok(ApplyPatchPreparedReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
+        Ok(ApplyPatchPreparedReviewDecision::continue_plain()),
     ));
     let test = test_codex()
         .with_extensions(extensions(reviewer.clone()))
@@ -344,8 +344,8 @@ async fn add_exact_absence_conflict_preserves_external_writer_after_approval() -
 
     let server = responses::start_mock_server().await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
-        Ok(ApplyPatchPreparedReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
+        Ok(ApplyPatchPreparedReviewDecision::continue_plain()),
     ));
     let test = test_codex()
         .with_extensions(extensions(reviewer.clone()))
@@ -448,7 +448,7 @@ async fn terminal_prepared_decisions_block_before_approval_and_effect() -> Resul
     ] {
         let server = responses::start_mock_server().await;
         let reviewer = Arc::new(TestReviewer::new(
-            Ok(ToolDispatchReviewDecision::Continue),
+            Ok(ToolDispatchReviewDecision::continue_plain()),
             decision,
         ));
         let test = test_codex()
@@ -507,8 +507,8 @@ async fn review_order_and_prepared_operations_are_exact() -> Result<()> {
 
     let server = responses::start_mock_server().await;
     let reviewer = Arc::new(TestReviewer::new(
-        Ok(ToolDispatchReviewDecision::Continue),
-        Ok(ApplyPatchPreparedReviewDecision::Continue),
+        Ok(ToolDispatchReviewDecision::continue_plain()),
+        Ok(ApplyPatchPreparedReviewDecision::continue_plain()),
     ));
     let test = test_codex()
         .with_extensions(extensions(reviewer.clone()))
@@ -594,7 +594,7 @@ async fn generic_refusal_and_invalid_patch_never_reach_prepared_review() -> Resu
             },
         ),
         (
-            ToolDispatchReviewDecision::Continue,
+            ToolDispatchReviewDecision::continue_plain(),
             "*** Begin Patch\n*** Update File: missing.txt\n@@\n-before\n+after\n*** End Patch\n"
                 .to_string(),
             ToolCallOutcome::Failed {
@@ -605,7 +605,7 @@ async fn generic_refusal_and_invalid_patch_never_reach_prepared_review() -> Resu
         let server = responses::start_mock_server().await;
         let reviewer = Arc::new(TestReviewer::new(
             Ok(generic),
-            Ok(ApplyPatchPreparedReviewDecision::Continue),
+            Ok(ApplyPatchPreparedReviewDecision::continue_plain()),
         ));
         let test = test_codex()
             .with_extensions(extensions(reviewer.clone()))

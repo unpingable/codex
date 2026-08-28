@@ -1869,6 +1869,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-ag-authorization"
+version = "0.0.0"
+dependencies = [
+ "codex-config",
+ "codex-extension-api",
+ "codex-external-reviewer",
+ "libc",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "codex-agent-extension"
 version = "0.0.0"
 dependencies = [

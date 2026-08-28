@@ -54,6 +54,7 @@ members = [
     "exec-server",
     "exec-server/tests/support",
     "execpolicy",
+    "ext/ag-authorization",
     "ext/agent",
     "ext/connectors",
     "ext/extension-api",
@@ -187,6 +188,7 @@ codex-websocket-client = { path = "websocket-client" }
 codex-config = { path = "config" }
 codex-connectors = { path = "connectors" }
 codex-agent-extension = { path = "ext/agent" }
+codex-ag-authorization = { path = "ext/ag-authorization" }
 codex-connectors-extension = { path = "ext/connectors" }
 codex-context-fragments = { path = "context-fragments" }
 codex-core = { path = "core" }

@@ -96,7 +96,7 @@ impl TestReviewer {
         )>,
     ) -> Self {
         Self {
-            fallback: Ok(ToolDispatchReviewDecision::Continue),
+            fallback: Ok(ToolDispatchReviewDecision::continue_plain()),
             rules,
             records: Mutex::new(Vec::new()),
             starts: AtomicUsize::new(0),
@@ -187,7 +187,7 @@ async fn continue_still_requires_native_approval_before_effect() -> Result<()> {
     let server = responses::start_mock_server().await;
     let call_id = "continued-exec";
     let reviewer = Arc::new(TestReviewer::fixed(Ok(
-        ToolDispatchReviewDecision::Continue,
+        ToolDispatchReviewDecision::continue_plain(),
     )));
     let test = test_codex()
         .with_extensions(extensions_with_reviewer(reviewer.clone()))
@@ -390,7 +390,7 @@ async fn pre_tool_rewrite_is_visible_to_dispatch_reviewer() -> Result<()> {
         }
     });
     let reviewer = Arc::new(TestReviewer::fixed(Ok(
-        ToolDispatchReviewDecision::Continue,
+        ToolDispatchReviewDecision::continue_plain(),
     )));
     let test = test_codex()
         .with_extensions(extensions_with_reviewer(reviewer.clone()))

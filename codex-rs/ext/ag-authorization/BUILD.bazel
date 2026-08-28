@@ -1,0 +1,6 @@
+load("//:defs.bzl", "codex_rust_crate")
+
+codex_rust_crate(
+    name = "ag-authorization",
+    crate_name = "codex_ag_authorization",
+)

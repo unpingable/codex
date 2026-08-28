@@ -98,7 +98,9 @@ impl<C: Sync> ExternalReviewer<C> {
         let Some(config) = self.config_for(thread_store) else {
             // External review is not enabled for this thread; preserve the
             // behavior of having no reviewer at all.
-            return Ok(ReviewVerdict::Continue);
+            return Ok(ReviewVerdict::Continue {
+                admissibility: None,
+            });
         };
         ExternalReviewerClient::new(config)
             .review(occurrence, action)
@@ -178,7 +180,9 @@ impl<C: Sync> ToolDispatchReviewContributor for ExternalReviewer<C> {
                     .collect(),
             });
             match self.review(input.thread_store, occurrence, action).await {
-                Ok(ReviewVerdict::Continue) => Ok(ToolDispatchReviewDecision::Continue),
+                Ok(ReviewVerdict::Continue { admissibility }) => {
+                    Ok(ToolDispatchReviewDecision::Continue { admissibility })
+                }
                 Ok(ReviewVerdict::Refuse { reason }) => {
                     Ok(ToolDispatchReviewDecision::Refuse { reason })
                 }
@@ -264,7 +268,9 @@ impl<C: Sync> ApplyPatchPreparedReviewContributor for ExternalReviewer<C> {
                     .collect(),
             });
             match self.review(input.thread_store, occurrence, action).await {
-                Ok(ReviewVerdict::Continue) => Ok(ApplyPatchPreparedReviewDecision::Continue),
+                Ok(ReviewVerdict::Continue { admissibility }) => {
+                    Ok(ApplyPatchPreparedReviewDecision::Continue { admissibility })
+                }
                 Ok(ReviewVerdict::Refuse { reason }) => {
                     Ok(ApplyPatchPreparedReviewDecision::Refuse { reason })
                 }
@@ -315,7 +321,9 @@ impl<C: Sync> McpPreparedReviewContributor for ExternalReviewer<C> {
                 openai_file_params: input.action.openai_file_params.cloned(),
             });
             match self.review(input.thread_store, occurrence, action).await {
-                Ok(ReviewVerdict::Continue) => Ok(McpPreparedReviewDecision::Continue),
+                Ok(ReviewVerdict::Continue { admissibility }) => {
+                    Ok(McpPreparedReviewDecision::Continue { admissibility })
+                }
                 Ok(ReviewVerdict::Refuse { reason }) => {
                     Ok(McpPreparedReviewDecision::Refuse { reason })
                 }
