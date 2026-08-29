@@ -46,7 +46,7 @@ fn now_unix_ms() -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires CODEX_AG_EXTERNAL_AUTHORIZER_BIN pointing at the real ag-external-authorizer binary"]
-async fn real_daemon_authorizes_then_refuses_replay() {
+async fn real_daemon_authorizes_then_local_custody_refuses_replay() {
     let Ok(binary) = std::env::var("CODEX_AG_EXTERNAL_AUTHORIZER_BIN") else {
         return;
     };
