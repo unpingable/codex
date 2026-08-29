@@ -37,6 +37,12 @@ pub const RESPONSE_SCHEMA_V1: &str = "ag.external-authorization:v1";
 /// Exact non-decision error-response schema.
 pub const ERROR_SCHEMA_V1: &str = "ag.external-authorization-error:v1";
 
+/// Exact read-only adjudication lookup request schema.
+pub const LOOKUP_REQUEST_SCHEMA_V1: &str = "ag.external-authorization-lookup-request:v1";
+
+/// Exact read-only adjudication lookup response schema.
+pub const LOOKUP_RESPONSE_SCHEMA_V1: &str = "ag.external-authorization-lookup:v1";
+
 /// Maximum serialized authorization request the client will send.
 pub const MAX_REQUEST_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -209,6 +215,21 @@ pub struct AuthorizationRequestV1 {
     pub admissibility: AdmissibilityBlockV1,
 }
 
+/// Exact read-only lookup for one previously custodied request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationLookupRequestV1 {
+    pub schema: String,
+    /// Fresh lookup correlation identity.
+    pub lookup_request_id: String,
+    /// Original authorization request identity.
+    pub authorization_request_id: String,
+    /// Exact authorization occurrence identity.
+    pub authorization_occurrence_id: String,
+    /// SHA-256 of the complete serialized original request.
+    pub request_digest: Sha256Digest,
+}
+
 /// The closed wire decision vocabulary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -278,6 +299,33 @@ pub struct AuthorizationResponseV1 {
     /// Present only for `indeterminate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<IndeterminateDetailV1>,
+}
+
+/// Closed read-only lookup status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorizationLookupStatusV1 {
+    /// No daemon-custodied request exists for the exact occurrence.
+    NotFound,
+    /// Request custody exists but no durable decision is available.
+    OutcomeUnknown,
+    /// A durable decision exists and is returned exactly.
+    Resolved,
+}
+
+/// Exact read-only lookup response.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizationLookupResponseV1 {
+    pub schema: String,
+    pub lookup_request_id: String,
+    pub authorization_request_id: String,
+    pub authorization_occurrence_id: String,
+    pub request_digest: Sha256Digest,
+    pub status: AuthorizationLookupStatusV1,
+    /// Present exactly when `status` is `resolved`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<AuthorizationResponseV1>,
 }
 
 impl AuthorizationResponseV1 {

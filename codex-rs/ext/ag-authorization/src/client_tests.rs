@@ -1,5 +1,6 @@
 //! Client/daemon round-trip tests against the in-crate reference authorizer.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,7 +22,6 @@ use crate::authorizer::map_response;
 use crate::protocol::AuthorizationErrorKindV1;
 use crate::test_daemon::AuthorizerBehavior;
 use crate::test_daemon::AuthorizerConfig;
-use crate::test_daemon::AuthorizerRule;
 use crate::test_daemon::ReferenceAuthorizer;
 use crate::test_daemon::serve_for_test;
 use codex_external_reviewer::ReviewAction;
@@ -73,11 +73,23 @@ fn sample_request() -> crate::protocol::AuthorizationRequestV1 {
     build_request(&sample_occurrence(), &sample_action(), &sample_receipt()).unwrap()
 }
 
-fn client_for(socket_path: PathBuf, timeout: Duration) -> AgAuthorizationClient {
+fn client_for(
+    socket_path: PathBuf,
+    custody_dir: PathBuf,
+    timeout: Duration,
+) -> AgAuthorizationClient {
     AgAuthorizationClient::new(AgAuthorizerConfig {
         socket_path,
+        custody_dir,
         timeout,
     })
+}
+
+fn custody_in(parent: &std::path::Path) -> PathBuf {
+    let custody = parent.join(format!("custody-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&custody).unwrap();
+    std::fs::set_permissions(&custody, std::fs::Permissions::from_mode(0o700)).unwrap();
+    custody
 }
 
 async fn spawn_daemon(
@@ -90,7 +102,8 @@ async fn spawn_daemon(
 ) {
     let dir = tempdir().unwrap();
     let (authorizer, socket_path, handle) = serve_for_test(dir.path(), config).await.unwrap();
-    let client = client_for(socket_path, Duration::from_secs(5));
+    let custody_dir = custody_in(dir.path());
+    let client = client_for(socket_path, custody_dir, Duration::from_secs(5));
     (dir, authorizer, handle, client)
 }
 
@@ -167,7 +180,11 @@ async fn error_frame_is_infrastructure_failure_never_a_decision() {
 #[tokio::test]
 async fn missing_socket_fails_closed() {
     let dir = tempdir().unwrap();
-    let client = client_for(dir.path().join("absent.sock"), Duration::from_secs(1));
+    let client = client_for(
+        dir.path().join("absent.sock"),
+        custody_in(dir.path()),
+        Duration::from_secs(1),
+    );
     let error = client.authorize(&sample_request()).await.unwrap_err();
     assert!(error.message().contains("unavailable"), "{error}");
 }
@@ -177,7 +194,11 @@ async fn hang_becomes_timeout_infrastructure_failure() {
     let (_dir, _authorizer, _handle, _client) =
         spawn_daemon(decide(AuthorizerBehavior::Hang)).await;
     let socket_path = _dir.path().join("authorizer.sock");
-    let client = client_for(socket_path, Duration::from_millis(100));
+    let client = client_for(
+        socket_path,
+        _client.config.custody_dir.clone(),
+        Duration::from_millis(100),
+    );
     let error = client.authorize(&sample_request()).await.unwrap_err();
     assert!(error.message().contains("did not answer"), "{error}");
 }
@@ -227,7 +248,7 @@ async fn non_socket_path_fails_closed() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("regular-file");
     std::fs::write(&file_path, b"not a socket").unwrap();
-    let client = client_for(file_path, Duration::from_secs(1));
+    let client = client_for(file_path, custody_in(dir.path()), Duration::from_secs(1));
     let error = client.authorize(&sample_request()).await.unwrap_err();
     assert!(error.message().contains("not a socket"), "{error}");
 }
@@ -251,7 +272,11 @@ async fn echoed_field_mismatch_is_infrastructure_failure_not_a_decision() {
 async fn dropped_request_future_closes_connection_and_never_applies_late_response() {
     let (_dir, authorizer, _handle, _client) = spawn_daemon(decide(AuthorizerBehavior::Hang)).await;
     let socket_path = _dir.path().join("authorizer.sock");
-    let client = client_for(socket_path, Duration::from_secs(30));
+    let client = client_for(
+        socket_path,
+        _client.config.custody_dir.clone(),
+        Duration::from_secs(30),
+    );
     let task = tokio::spawn(async move { client.authorize(&sample_request()).await });
     // Let the request reach the daemon, then cancel by dropping the future.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -265,68 +290,113 @@ async fn dropped_request_future_closes_connection_and_never_applies_late_respons
 }
 
 #[tokio::test]
-async fn concurrent_requests_bind_to_their_own_connections() {
-    let config = AuthorizerConfig {
-        rules: vec![
-            AuthorizerRule {
-                stage: Some(ReviewStage::GenericToolProposal),
-                behavior: AuthorizerBehavior::Refused {
-                    code: "absent_standing".to_string(),
-                    reason: "generic refused".to_string(),
-                },
-            },
-            AuthorizerRule {
-                stage: Some(ReviewStage::PreparedApplyPatch),
-                behavior: AuthorizerBehavior::Indeterminate {
-                    kinds: vec!["external_boundary_unavailable".to_string()],
-                    reason: "patch unresolved".to_string(),
-                },
-            },
-        ],
-        default_behavior: AuthorizerBehavior::Authorized,
-    };
-    let (_dir, authorizer, _handle, client) = spawn_daemon(config).await;
+async fn a_pending_request_fences_a_fresh_occurrence() {
+    let (_dir, authorizer, _handle, client) = spawn_daemon(decide(AuthorizerBehavior::Hang)).await;
     let client = Arc::new(client);
+    let pending_client = Arc::clone(&client);
+    let pending = tokio::spawn(async move { pending_client.authorize(&sample_request()).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let mut tasks = Vec::new();
-    for index in 0..16 {
-        let client = Arc::clone(&client);
-        tasks.push(tokio::spawn(async move {
-            let mut occurrence = sample_occurrence();
-            if index % 2 == 1 {
-                occurrence.stage = ReviewStage::PreparedApplyPatch;
-            }
-            occurrence.call_id = format!("call-{index}");
-            let request = build_request(&occurrence, &sample_action(), &sample_receipt()).unwrap();
-            let response = client.authorize(&request).await.unwrap();
-            map_response(&request, &response).unwrap()
-        }));
-    }
-    let mut verdicts = Vec::new();
-    for task in tasks {
-        verdicts.push(task.await.unwrap());
-    }
-    for (index, verdict) in verdicts.iter().enumerate() {
-        if index % 2 == 0 {
-            assert_eq!(
-                verdict,
-                &AuthorizationVerdict::Refused {
-                    code: "absent_standing".to_string(),
-                    reason: "generic refused".to_string(),
-                },
-                "request {index}"
-            );
-        } else {
-            assert_eq!(
-                verdict,
-                &AuthorizationVerdict::Indeterminate {
-                    kinds: vec!["external_boundary_unavailable".to_string()],
-                    reason: "patch unresolved".to_string(),
-                },
-                "request {index}"
-            );
-        }
-    }
-    // Every request was recorded exactly once.
-    assert_eq!(authorizer.received().lock().unwrap().len(), 16);
+    let error = client.authorize(&sample_request()).await.unwrap_err();
+
+    assert_eq!(
+        error.kind(),
+        AuthorizationTransportFailureKindV1::PriorOutcomeUnknown
+    );
+    assert_eq!(authorizer.received().lock().unwrap().len(), 1);
+    pending.abort();
+}
+
+#[tokio::test]
+async fn read_only_reconciliation_resolves_the_exact_pending_decision() {
+    let (_dir, _authorizer, _handle, original_client) =
+        spawn_daemon(decide(AuthorizerBehavior::AuthorizedThenHang)).await;
+    let client = client_for(
+        original_client.config.socket_path.clone(),
+        original_client.config.custody_dir.clone(),
+        Duration::from_millis(100),
+    );
+    let request = sample_request();
+    let error = client.authorize(&request).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        AuthorizationTransportFailureKindV1::OutcomeUnknown
+    );
+
+    let reconciled = client.reconcile(&request).await.unwrap();
+
+    let AuthorizationReconciliationV1::Resolved(response) = reconciled else {
+        panic!("expected exact resolved response");
+    };
+    assert!(matches!(
+        map_response(&request, &response).unwrap(),
+        AuthorizationVerdict::Authorized(_)
+    ));
+    assert!(
+        client
+            .config
+            .custody_dir
+            .join(format!(
+                "{}.resolved.request.json",
+                request.occurrence.authorization_occurrence_id
+            ))
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn read_only_reconciliation_preserves_outcome_unknown() {
+    let (_dir, _authorizer, _handle, original_client) =
+        spawn_daemon(decide(AuthorizerBehavior::Hang)).await;
+    let client = client_for(
+        original_client.config.socket_path.clone(),
+        original_client.config.custody_dir.clone(),
+        Duration::from_millis(100),
+    );
+    let request = sample_request();
+    let error = client.authorize(&request).await.unwrap_err();
+    assert_eq!(
+        error.kind(),
+        AuthorizationTransportFailureKindV1::OutcomeUnknown
+    );
+
+    assert_eq!(
+        client.reconcile(&request).await.unwrap(),
+        AuthorizationReconciliationV1::OutcomeUnknown
+    );
+    assert!(
+        client
+            .config
+            .custody_dir
+            .join(format!(
+                "{}.pending.json",
+                request.occurrence.authorization_occurrence_id
+            ))
+            .is_file()
+    );
+}
+
+#[tokio::test]
+async fn exact_not_found_reconciliation_is_terminal_without_a_fresh_occurrence() {
+    let (_dir, authorizer, _handle, client) =
+        spawn_daemon(decide(AuthorizerBehavior::Authorized)).await;
+    let request = sample_request();
+    let request_bytes = serde_json::to_vec(&request).unwrap();
+    let _custody = crate::custody::PendingRequestCustody::claim(
+        &client.config.custody_dir,
+        &request,
+        &request_bytes,
+    )
+    .unwrap();
+
+    assert_eq!(
+        client.reconcile(&request).await.unwrap(),
+        AuthorizationReconciliationV1::NotFound
+    );
+    assert!(authorizer.received().lock().unwrap().is_empty());
+    let replay = client.authorize(&request).await.unwrap_err();
+    assert_eq!(
+        replay.kind(),
+        AuthorizationTransportFailureKindV1::OccurrenceAlreadyResolved
+    );
 }

@@ -7,6 +7,7 @@
 //! cannot grant Codex approval; its `authorized` verdict only spends the
 //! standing authority a real AG daemon would have derived.
 
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -30,16 +31,22 @@ use tracing::warn;
 use crate::protocol::AuthorizationDecisionV1;
 use crate::protocol::AuthorizationErrorKindV1;
 use crate::protocol::AuthorizationErrorV1;
+use crate::protocol::AuthorizationLookupRequestV1;
+use crate::protocol::AuthorizationLookupResponseV1;
+use crate::protocol::AuthorizationLookupStatusV1;
 use crate::protocol::AuthorizationOutcomeV1;
 use crate::protocol::AuthorizationRequestV1;
 use crate::protocol::AuthorizationResponseV1;
 use crate::protocol::ERROR_SCHEMA_V1;
 use crate::protocol::IndeterminateDetailV1;
+use crate::protocol::LOOKUP_REQUEST_SCHEMA_V1;
+use crate::protocol::LOOKUP_RESPONSE_SCHEMA_V1;
 use crate::protocol::MAX_REQUEST_FRAME_BYTES;
 use crate::protocol::MAX_RESPONSE_FRAME_BYTES;
 use crate::protocol::REQUEST_SCHEMA_V1;
 use crate::protocol::RESPONSE_SCHEMA_V1;
 use crate::protocol::RefusalDetailV1;
+use crate::protocol::SchemaPeek;
 use crate::protocol::Sha256Digest;
 
 /// What the daemon does with a matched request.
@@ -57,6 +64,8 @@ pub enum AuthorizerBehavior {
     },
     /// Never respond; wait until the client goes away.
     Hang,
+    /// Durably record an authorized decision, then withhold the response.
+    AuthorizedThenHang,
     /// Close the connection without any response.
     Disconnect,
     /// Send a frame that is not valid protocol JSON.
@@ -97,6 +106,7 @@ pub struct AuthorizerConfig {
 pub struct ReferenceAuthorizer {
     config: AuthorizerConfig,
     received: Arc<Mutex<Vec<AuthorizationRequestV1>>>,
+    outcomes: Arc<Mutex<HashMap<String, AuthorizationResponseV1>>>,
 }
 
 fn now_unix_ms() -> u64 {
@@ -112,6 +122,7 @@ impl ReferenceAuthorizer {
         Self {
             config,
             received: Arc::new(Mutex::new(Vec::new())),
+            outcomes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -192,6 +203,11 @@ impl ReferenceAuthorizer {
         let Some(frame) = read_frame(&mut stream, MAX_REQUEST_FRAME_BYTES).await? else {
             return Ok(());
         };
+        let peek: SchemaPeek = serde_json::from_slice(&frame)?;
+        if peek.schema == LOOKUP_REQUEST_SCHEMA_V1 {
+            let request: AuthorizationLookupRequestV1 = serde_json::from_slice(&frame)?;
+            return self.handle_lookup(&mut stream, request).await;
+        }
         let request: AuthorizationRequestV1 = serde_json::from_slice(&frame)?;
         if request.schema != REQUEST_SCHEMA_V1 {
             warn!(schema = %request.schema, "rejecting request with unknown schema");
@@ -210,6 +226,18 @@ impl ReferenceAuthorizer {
         match self.behavior_for(&request) {
             AuthorizerBehavior::Hang => {
                 // Wait until the client closes, then exit the task.
+                let mut buffer = [0u8; 1];
+                let _ = stream.read(&mut buffer).await;
+            }
+            AuthorizerBehavior::AuthorizedThenHang => {
+                let response = verdict_response(&request, AuthorizerBehavior::Authorized);
+                self.outcomes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        request.occurrence.authorization_occurrence_id.clone(),
+                        response,
+                    );
                 let mut buffer = [0u8; 1];
                 let _ = stream.read(&mut buffer).await;
             }
@@ -264,6 +292,13 @@ impl ReferenceAuthorizer {
             }
             behavior => {
                 let response = verdict_response(&request, behavior);
+                self.outcomes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        request.occurrence.authorization_occurrence_id.clone(),
+                        response.clone(),
+                    );
                 write_frame(
                     &mut stream,
                     &serde_json::to_vec(&response)?,
@@ -272,6 +307,72 @@ impl ReferenceAuthorizer {
                 .await?;
             }
         }
+        Ok(())
+    }
+
+    async fn handle_lookup(
+        &self,
+        stream: &mut UnixStream,
+        request: AuthorizationLookupRequestV1,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let received = self
+            .received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|candidate| {
+                candidate.occurrence.authorization_occurrence_id
+                    == request.authorization_occurrence_id
+            })
+            .cloned();
+        let (status, outcome) = match received {
+            None => (AuthorizationLookupStatusV1::NotFound, None),
+            Some(original) => {
+                let original_bytes = serde_json::to_vec(&original)?;
+                let exact = original.request_id == request.authorization_request_id
+                    && Sha256Digest::hash_bytes(&original_bytes) == request.request_digest;
+                if !exact {
+                    let error = AuthorizationErrorV1 {
+                        schema: ERROR_SCHEMA_V1.to_string(),
+                        request_id: Some(request.lookup_request_id),
+                        kind: AuthorizationErrorKindV1::InvalidRequest,
+                        reason: "lookup does not match the exact received request".to_string(),
+                    };
+                    write_frame(
+                        stream,
+                        &serde_json::to_vec(&error)?,
+                        MAX_RESPONSE_FRAME_BYTES,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                let outcome = self
+                    .outcomes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&request.authorization_occurrence_id)
+                    .cloned();
+                match outcome {
+                    Some(outcome) => (AuthorizationLookupStatusV1::Resolved, Some(outcome)),
+                    None => (AuthorizationLookupStatusV1::OutcomeUnknown, None),
+                }
+            }
+        };
+        let response = AuthorizationLookupResponseV1 {
+            schema: LOOKUP_RESPONSE_SCHEMA_V1.to_string(),
+            lookup_request_id: request.lookup_request_id,
+            authorization_request_id: request.authorization_request_id,
+            authorization_occurrence_id: request.authorization_occurrence_id,
+            request_digest: request.request_digest,
+            status,
+            outcome,
+        };
+        write_frame(
+            stream,
+            &serde_json::to_vec(&response)?,
+            MAX_RESPONSE_FRAME_BYTES,
+        )
+        .await?;
         Ok(())
     }
 }

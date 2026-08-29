@@ -127,6 +127,8 @@ async fn real_daemon_authorizes_then_refuses_replay() {
         .arg("codex-interop-standing-resolver")
         .arg("--max-standing-ttl-ms")
         .arg("3600000")
+        .arg("--max-admissibility-age-ms")
+        .arg("3600000")
         .arg("--answer-ttl-ms")
         .arg("60000")
         .spawn()
@@ -144,8 +146,14 @@ async fn real_daemon_authorizes_then_refuses_replay() {
     }
     assert!(bound, "daemon never bound {}", socket_path.display());
 
+    let custody_dir = dir.path().join("codex-custody");
+    std::fs::create_dir(&custody_dir).expect("create Codex custody directory");
+    std::fs::set_permissions(&custody_dir, std::fs::Permissions::from_mode(0o700))
+        .expect("set Codex custody permissions");
+
     let client = AgAuthorizationClient::new(AgAuthorizerConfig {
         socket_path: socket_path.clone(),
+        custody_dir,
         timeout: Duration::from_secs(10),
     });
 
@@ -164,12 +172,11 @@ async fn real_daemon_authorizes_then_refuses_replay() {
     assert!(!authorized.mandate_ref.is_empty());
     assert!(authorized.standing_expires_at_unix_ms >= authorized.evaluated_at_unix_ms);
 
-    // Re-presenting the same occurrence id is refused as already
-    // adjudicated: the one-use authorization was durably spent.
-    let response = client.authorize(&request).await.expect("second round trip");
-    let verdict = map_response(&request, &response).expect("second verdict");
-    let AuthorizationVerdict::Refused { code, .. } = &verdict else {
-        panic!("expected refused, got {verdict:?}");
-    };
-    assert_eq!(code, "occurrence_already_adjudicated");
+    // Re-presenting a completed occurrence is stopped by client custody before
+    // another send; a consumed occurrence is never replayed.
+    let error = client
+        .authorize(&request)
+        .await
+        .expect_err("local replay fence");
+    assert!(error.message().contains("already has terminal custody"));
 }
