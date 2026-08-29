@@ -51,6 +51,8 @@ pub(crate) enum AuthorizationGateStop {
     OutcomeUnknown { message: String },
     PriorOutcomeUnknown { message: String },
     OccurrenceAlreadyResolved { message: String },
+    MissingAdmissibility,
+    UnsupportedActionFamily { tool_name: String },
     HostedFilePreparationUnmodeled,
     DocketCustodyUnavailable { authorized: AuthorizedOccurrenceV1 },
 }
@@ -69,6 +71,10 @@ impl AuthorizationGateStop {
             }
             Self::OccurrenceAlreadyResolved { .. } => {
                 AuthorizationLifecycleOutcomeV1::OccurrenceAlreadyResolved
+            }
+            Self::MissingAdmissibility => AuthorizationLifecycleOutcomeV1::MissingAdmissibility,
+            Self::UnsupportedActionFamily { .. } => {
+                AuthorizationLifecycleOutcomeV1::UnsupportedActionFamily
             }
             Self::HostedFilePreparationUnmodeled => {
                 AuthorizationLifecycleOutcomeV1::HostedFilePreparationUnmodeled
@@ -100,6 +106,12 @@ impl AuthorizationGateStop {
             Self::OccurrenceAlreadyResolved { message } => {
                 format!("The AG authorization occurrence already has terminal custody: {message}")
             }
+            Self::MissingAdmissibility => {
+                "Exact authorization is configured, but this action has no validated admissibility continuation".to_string()
+            }
+            Self::UnsupportedActionFamily { tool_name } => format!(
+                "Exact authorization is configured, but tool {tool_name} has no post-native-approval mechanics gate; the unsupported action family was stopped before its handler"
+            ),
             Self::HostedFilePreparationUnmodeled => {
                 "Prepared MCP calls with hosted-file parameters are stopped because exact file bytes/digests and the separate upload effect are not modeled".to_string()
             }
@@ -111,7 +123,9 @@ impl AuthorizationGateStop {
     }
 }
 
-fn configured_contributor(session: &Session) -> Option<ExactAuthorizationContributorHandle> {
+pub(crate) fn configured_contributor(
+    session: &Session,
+) -> Option<ExactAuthorizationContributorHandle> {
     session
         .services
         .thread_extension_data
@@ -136,7 +150,7 @@ pub(crate) async fn authorize_after_native_approval(
         return Ok(());
     };
     let Some(store) = turn_store.get::<ContinuationStore>() else {
-        return Ok(());
+        return Err(AuthorizationGateStop::MissingAdmissibility);
     };
     let continuation = store
         .0
@@ -145,7 +159,7 @@ pub(crate) async fn authorize_after_native_approval(
         .get(call_id)
         .cloned();
     let Some(continuation) = continuation else {
-        return Ok(());
+        return Err(AuthorizationGateStop::MissingAdmissibility);
     };
     if matches!(
         &continuation.action,
@@ -242,6 +256,16 @@ mod tests {
                     message: "terminal custody exists".to_string(),
                 },
                 AuthorizationLifecycleOutcomeV1::OccurrenceAlreadyResolved,
+            ),
+            (
+                AuthorizationGateStop::MissingAdmissibility,
+                AuthorizationLifecycleOutcomeV1::MissingAdmissibility,
+            ),
+            (
+                AuthorizationGateStop::UnsupportedActionFamily {
+                    tool_name: "spawn_agent".to_string(),
+                },
+                AuthorizationLifecycleOutcomeV1::UnsupportedActionFamily,
             ),
             (
                 AuthorizationGateStop::HostedFilePreparationUnmodeled,

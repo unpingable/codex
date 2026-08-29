@@ -8,6 +8,7 @@ use codex_external_reviewer::ReviewEnvironmentV1;
 use codex_external_reviewer::ReviewStage;
 use codex_external_reviewer::ToolCallSourceV1;
 use codex_external_reviewer::ToolPayloadV1;
+use codex_external_reviewer::computed_admissibility_receipt_digest;
 use pretty_assertions::assert_eq;
 use uuid::Uuid;
 
@@ -43,7 +44,7 @@ fn sample_action() -> ReviewAction {
 }
 
 fn sample_receipt() -> AdmissibilityReceiptV1 {
-    AdmissibilityReceiptV1 {
+    let mut receipt = AdmissibilityReceiptV1 {
         profile_id: "profile-1".to_string(),
         profile_revision: "rev-A".to_string(),
         evaluation_time: 42,
@@ -54,8 +55,14 @@ fn sample_receipt() -> AdmissibilityReceiptV1 {
             qualifier_id: Some("qualifier-1".to_string()),
             qualifier_revision: Some("rev-1".to_string()),
         }],
-        receipt_digest: format!("sha256:{}", "e".repeat(64)),
-    }
+        receipt_digest: String::new(),
+    };
+    receipt.receipt_digest = computed_admissibility_receipt_digest(&receipt);
+    receipt
+}
+
+fn rebind_receipt(receipt: &mut AdmissibilityReceiptV1) {
+    receipt.receipt_digest = computed_admissibility_receipt_digest(receipt);
 }
 
 fn response_for(request: &AuthorizationRequestV1) -> AuthorizationResponseV1 {
@@ -100,7 +107,7 @@ fn build_request_binds_the_exact_occurrence_and_action() {
     assert_eq!(request.admissibility.evidence_used.len(), 1);
     assert_eq!(
         request.admissibility.receipt_digest.as_str(),
-        format!("sha256:{}", "e".repeat(64))
+        "sha256:83575654d4213cd12350a6b4b10a94d7a6f925c7fd540ac3cba15af9417d8c82"
     );
 }
 
@@ -119,6 +126,7 @@ fn build_request_generates_fresh_ids_per_call() {
 fn build_request_fails_closed_on_incomplete_evidence_provenance() {
     let mut receipt = sample_receipt();
     receipt.evidence_used[0].receipt_id = None;
+    rebind_receipt(&mut receipt);
     let error = build_request(&sample_occurrence(), &sample_action(), &receipt).unwrap_err();
     assert!(
         error.message().contains("lacks a receipt digest"),
@@ -127,11 +135,13 @@ fn build_request_fails_closed_on_incomplete_evidence_provenance() {
 
     let mut receipt = sample_receipt();
     receipt.evidence_used[0].qualifier_id = None;
+    rebind_receipt(&mut receipt);
     let error = build_request(&sample_occurrence(), &sample_action(), &receipt).unwrap_err();
     assert!(error.message().contains("lacks a qualifier id"), "{error}");
 
     let mut receipt = sample_receipt();
     receipt.evidence_used[0].receipt_id = Some("not-a-digest".to_string());
+    rebind_receipt(&mut receipt);
     let error = build_request(&sample_occurrence(), &sample_action(), &receipt).unwrap_err();
     assert!(
         error.message().contains("invalid receipt digest"),
@@ -143,11 +153,51 @@ fn build_request_fails_closed_on_incomplete_evidence_provenance() {
 fn build_request_fails_closed_on_unrepresentable_evaluation_time() {
     let mut receipt = sample_receipt();
     receipt.evaluation_time = -1;
+    rebind_receipt(&mut receipt);
     let error = build_request(&sample_occurrence(), &sample_action(), &receipt).unwrap_err();
     assert!(
         error.message().contains("not representable on the wire"),
         "{error}"
     );
+}
+
+#[test]
+fn build_request_rejects_every_substituted_receipt_field() {
+    let receipt = sample_receipt();
+    let mut substitutions = Vec::new();
+
+    let mut changed = receipt.clone();
+    changed.profile_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.profile_revision.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evaluation_time += 1;
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].requirement_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].fact_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].receipt_id = Some(format!("sha256:{}", "a".repeat(64)));
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].qualifier_id = Some("qualifier-other".to_string());
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].qualifier_revision = Some("rev-other".to_string());
+    substitutions.push(changed);
+
+    for changed in substitutions {
+        let error = build_request(&sample_occurrence(), &sample_action(), &changed).unwrap_err();
+        assert!(
+            error.message().contains("identity is inconsistent"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

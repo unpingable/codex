@@ -257,6 +257,10 @@ impl McpHandler {
 }
 
 impl CoreToolRuntime for McpHandler {
+    fn exact_authorization_mechanics(&self) -> crate::tools::registry::ExactAuthorizationMechanics {
+        crate::tools::registry::ExactAuthorizationMechanics::PreparedMcp
+    }
+
     fn handle_with_lifecycle(
         &self,
         invocation: ToolInvocation,

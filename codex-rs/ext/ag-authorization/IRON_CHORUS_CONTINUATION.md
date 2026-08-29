@@ -13,8 +13,23 @@ next. Only an approved action reaches the fresh AG authorization contributor.
 An AG result is preserved as its own typed decision and is never represented
 as native approval.
 
-Generic, apply-patch, and prepared MCP calls construct family-specific
-canonical actions. The initial mechanics history and every alternate
+The receipt identity uses the external-reviewer-owned canonical transcript:
+`evaluation_time` in Unix seconds, `evidence_used` in supplied order,
+`profile_id`, and `profile_revision`; every evidence object binds the exact
+requirement, fact, receipt, qualifier, and qualifier-revision fields, with
+absent optional provenance encoded as JSON `null`. Reviewer intake recomputes
+the digest before exposing a Continue result. Request construction recomputes
+it again before generating a request or occurrence identity and before client
+custody or send. AG independently reconstructs and validates the same
+transcript before any daemon custody, governed state, or spend.
+
+Exec through ToolOrchestrator, prepared apply-patch, and prepared MCP are the
+only handler mechanics classified as supported for the installed contributor.
+They construct family-specific canonical actions and reach exact authorization
+after native approval and before effect. Dynamic, spawn/subagent, control,
+extension, resource, and other direct handler families have no such mechanics
+gate in this version; with a contributor installed they fail closed before
+their handler. The initial mechanics history and every alternate
 transition history each request a distinct durable authorization occurrence.
 Native denial, timeout, or abort occurs before that request, so it spends no AG
 authority.
@@ -53,7 +68,23 @@ observation distinct where those contracts are available.
 
 ## Qualification
 
-The campaign ran:
+Status: **pending independent re-audit**. The previous acceptance was refused
+because receipt identity was not recomputed at both cross-process boundaries
+and unsupported direct handlers could continue without the exact contributor.
+The repaired isolated head includes deterministic substitutions for every
+bound receipt field, the shared cross-boundary vector, invocation-level
+zero-effect cases for distinct authorization outcomes, explicit unsupported
+family gating, native-denial-before-AG coverage, and the hosted-file no-upload
+stop. It is not pushed or activated pending fresh independent acceptance.
+
+Repaired-head host-supported results are 140 passed for the combined
+`codex-ag-authorization` and `codex-external-reviewer` run (one real-daemon
+case skipped by default), 16 passed for `codex-extension-api`, 47 passed for
+the focused core reviewer/registry/continuation/MCP run, and one passed for
+the ignored real interop case against the daemon built from the paired AG
+repair checkout.
+
+Historical pre-repair qualification ran:
 
 - codex-ag-authorization: 42 normal tests passed and one real-daemon case is
   ignored by default;

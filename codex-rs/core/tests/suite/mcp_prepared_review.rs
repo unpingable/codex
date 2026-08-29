@@ -113,6 +113,44 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn admissibility_receipt(profile_id: &str) -> codex_extension_api::AdmissibilityReceiptV1 {
+    let mut receipt = codex_extension_api::AdmissibilityReceiptV1 {
+        profile_id: profile_id.to_string(),
+        profile_revision: "1".to_string(),
+        evaluation_time: 42,
+        evidence_used: Vec::new(),
+        receipt_digest: String::new(),
+    };
+    receipt.receipt_digest =
+        codex_external_reviewer::computed_admissibility_receipt_digest(&receipt);
+    receipt
+}
+
+struct CountingExactAuthorizer {
+    calls: Arc<AtomicUsize>,
+}
+
+impl codex_external_reviewer::ExactAuthorizationContributor for CountingExactAuthorizer {
+    fn authorize<'a>(
+        &'a self,
+        _input: codex_external_reviewer::ExactAuthorizationInputV1<'a>,
+    ) -> codex_extension_api::ExtensionFuture<
+        'a,
+        Result<
+            codex_external_reviewer::ExactAuthorizationDecisionV1,
+            codex_external_reviewer::ExactAuthorizationFailureV1,
+        >,
+    > {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(codex_external_reviewer::ExactAuthorizationFailureV1 {
+                kind: codex_external_reviewer::ExactAuthorizationFailureKindV1::Infrastructure,
+                message: "hosted-file stop must precede AG authorization".to_string(),
+            })
+        })
+    }
+}
+
 impl ToolDispatchReviewContributor for TestReviewer {
     fn review<'a>(
         &'a self,
@@ -691,6 +729,86 @@ async fn hosted_file_upload_remains_post_review_and_post_approval() -> Result<()
         uploaded_bodies,
         vec![file_contents.to_vec()],
         "the uploaded bytes must be exactly the reviewed local file content"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_file_with_exact_authorizer_stops_before_upload_or_transport() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let apps_server = AppsTestServer::mount(&server).await?;
+    let call_id = "mcp-prepared-file-auth-stop";
+    let arguments = json!({"file": "notes.txt"});
+    mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-file-auth-1"),
+                ev_function_call_with_namespace(
+                    call_id,
+                    SEARCH_CALENDAR_NAMESPACE,
+                    SEARCH_CALENDAR_EXTRACT_TEXT_TOOL,
+                    &serde_json::to_string(&arguments)?,
+                ),
+                ev_completed("resp-file-auth-1"),
+            ]),
+            sse(vec![
+                ev_assistant_message("msg-file-auth-1", "done"),
+                ev_completed("resp-file-auth-2"),
+            ]),
+        ],
+    )
+    .await;
+    let reviewer = Arc::new(TestReviewer::new(
+        Ok(ToolDispatchReviewDecision::Continue {
+            admissibility: Some(admissibility_receipt("hosted-file-generic")),
+        }),
+        Ok(McpPreparedReviewDecision::Continue {
+            admissibility: Some(admissibility_receipt("hosted-file-prepared")),
+        }),
+    ));
+    let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_extensions(extensions(reviewer.clone()))
+        .with_config(|config| set_calendar_approval_mode(config, AppToolApproval::Prompt))
+        .build(&server)
+        .await?;
+    tokio::fs::write(test.cwd.path().join("notes.txt"), b"notes").await?;
+    let authorization_calls = Arc::new(AtomicUsize::new(0));
+    test.codex.thread_extension_data().insert(
+        codex_external_reviewer::ExactAuthorizationContributorHandle::new(
+            CountingExactAuthorizer {
+                calls: Arc::clone(&authorization_calls),
+            },
+        ),
+    );
+
+    submit_user_turn(&test, AskForApproval::OnRequest).await?;
+    let approval = wait_for_mcp_approval_request(&test, call_id).await;
+    assert!(recorded_apps_tool_calls(&server).await.is_empty());
+
+    approve_mcp_tool_call(&test, approval).await?;
+    wait_turn_complete(&test).await;
+
+    assert_eq!(authorization_calls.load(Ordering::Relaxed), 0);
+    assert!(recorded_apps_tool_calls(&server).await.is_empty());
+    let upload_requests = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .into_iter()
+        .filter(|request| {
+            matches!(request.url.path(), "/files" | "/upload/file_123")
+                || request.url.path().ends_with("/uploaded")
+        })
+        .count();
+    assert_eq!(upload_requests, 0);
+    assert_eq!(
+        lock(&reviewer.finishes).as_slice(),
+        &[ToolCallOutcome::Failed {
+            handler_executed: false,
+        }]
     );
     Ok(())
 }

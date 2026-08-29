@@ -31,6 +31,7 @@ use crate::tools::tool_dispatch_trace::ToolDispatchTrace;
 use crate::util::error_or_panic;
 use codex_analytics::ControlToolCallStatus;
 use codex_extension_api::ToolCallOutcome;
+use codex_external_reviewer::ReviewAction;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::parse_command::ParsedCommand;
@@ -83,6 +84,16 @@ pub use codex_tools::ToolExposure;
 /// Implementers provide the shared `ToolExecutor` behavior plus optional
 /// core-owned metadata for hooks, telemetry, tool search, and argument diffs.
 pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
+    /// Exact authorization mechanics implemented by this runtime.
+    ///
+    /// The default is deliberately unsupported. With an authorization
+    /// contributor installed, a generic admissibility continuation cannot
+    /// enter a handler unless the runtime explicitly identifies a downstream
+    /// post-native-approval gate.
+    fn exact_authorization_mechanics(&self) -> ExactAuthorizationMechanics {
+        ExactAuthorizationMechanics::Unsupported
+    }
+
     /// Executes a tool while retaining a typed lifecycle outcome for terminal
     /// conditions discovered inside a handler.
     fn handle_with_lifecycle(
@@ -211,6 +222,14 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
     fn create_diff_consumer(&self) -> Option<Box<dyn ToolArgumentDiffConsumer>> {
         None
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ExactAuthorizationMechanics {
+    Unsupported,
+    GenericToolOrchestrator,
+    PreparedApplyPatch,
+    PreparedMcp,
 }
 
 /// Consumes streamed argument diffs for a tool call and emits protocol events
@@ -684,6 +703,51 @@ impl ToolRegistry {
                     return Err(err);
                 }
             };
+        if crate::tools::authorization_continuation::configured_contributor(
+            invocation.session.as_ref(),
+        )
+        .is_some()
+        {
+            let stop = match authorization_continuation.as_ref() {
+                None => Some(
+                    crate::tools::authorization_continuation::AuthorizationGateStop::MissingAdmissibility,
+                ),
+                Some(continuation)
+                    if matches!(
+                        continuation.action,
+                        ReviewAction::GenericToolProposal(_)
+                    ) && tool.exact_authorization_mechanics()
+                        == ExactAuthorizationMechanics::Unsupported =>
+                {
+                    Some(
+                        crate::tools::authorization_continuation::AuthorizationGateStop::UnsupportedActionFamily {
+                            tool_name: invocation.tool_name.to_string(),
+                        },
+                    )
+                }
+                Some(_) => None,
+            };
+            if let Some(stop) = stop {
+                let outcome = stop.outcome();
+                let err = FunctionCallError::RespondToModel(stop.model_feedback());
+                tracing::warn!(
+                    tool_name = %invocation.tool_name,
+                    call_id = %invocation.call_id,
+                    authorization_outcome = ?outcome,
+                    "exact authorization stopped unsupported invocation before handler"
+                );
+                dispatch_trace.record_failed(&err);
+                notify_tool_finish_if_unclaimed(
+                    &invocation,
+                    terminal_outcome_reached.as_deref(),
+                    ToolCallOutcome::Failed {
+                        handler_executed: false,
+                    },
+                )
+                .await;
+                return Err(err);
+            }
+        }
         crate::tools::authorization_continuation::replace_continuation(
             invocation.turn.extension_data.as_ref(),
             &invocation.call_id,

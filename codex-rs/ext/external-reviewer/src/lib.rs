@@ -99,6 +99,8 @@ pub use protocol::ToolCallSourceV1;
 pub use protocol::ToolPayloadV1;
 pub use receipt::WireAdmissibilityEvidenceUseV1;
 pub use receipt::WireAdmissibilityReceiptV1;
+pub use receipt::computed_admissibility_receipt_digest;
+pub use receipt::validate_admissibility_receipt;
 pub use reviewer::ExternalReviewer;
 pub use reviewer::apply_patch_authorization_continuation;
 pub use reviewer::generic_authorization_continuation;

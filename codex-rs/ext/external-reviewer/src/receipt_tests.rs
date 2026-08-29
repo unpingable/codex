@@ -53,7 +53,7 @@ fn distinct_evaluations_have_distinct_digests() {
 #[test]
 fn into_receipt_preserves_every_field() {
     let receipt = WireAdmissibilityReceiptV1::from_evaluation(&sample_result(), 42);
-    let converted = receipt.clone().into_receipt();
+    let converted = receipt.clone().try_into_receipt().unwrap();
     assert_eq!(converted.profile_id, receipt.profile_id);
     assert_eq!(converted.profile_revision, receipt.profile_revision);
     assert_eq!(converted.evaluation_time, 42);
@@ -68,6 +68,70 @@ fn into_receipt_preserves_every_field() {
             qualifier_revision: Some("rev-1".to_string()),
         }]
     );
+}
+
+#[test]
+fn every_transcript_field_substitution_is_rejected() {
+    let receipt = WireAdmissibilityReceiptV1::from_evaluation(&sample_result(), 42);
+    let mut substitutions = Vec::new();
+
+    let mut changed = receipt.clone();
+    changed.profile_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.profile_revision.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evaluation_time += 1;
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].requirement_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].fact_id.push_str("-other");
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].receipt_id = Some(format!("sha256:{}", "b".repeat(64)));
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].qualifier_id = Some("qualifier-other".to_string());
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used[0].qualifier_revision = Some("rev-other".to_string());
+    substitutions.push(changed);
+    let mut changed = receipt.clone();
+    changed.evidence_used.push(changed.evidence_used[0].clone());
+    substitutions.push(changed);
+
+    for changed in substitutions {
+        assert!(changed.validate_digest().is_err(), "{changed:?}");
+        assert!(changed.try_into_receipt().is_err());
+    }
+}
+
+#[test]
+fn evidence_order_is_bound_by_the_transcript() {
+    let mut receipt = WireAdmissibilityReceiptV1::from_evaluation(&sample_result(), 42);
+    let mut second = receipt.evidence_used[0].clone();
+    second.requirement_id = "requirement-2".to_string();
+    second.fact_id = "fact-2".to_string();
+    receipt.evidence_used.push(second);
+    receipt.receipt_digest = receipt.computed_digest();
+
+    let mut reordered = receipt.clone();
+    reordered.evidence_used.reverse();
+    assert!(reordered.validate_digest().is_err());
+}
+
+#[test]
+fn extension_api_adapter_uses_the_same_transcript() {
+    let wire = WireAdmissibilityReceiptV1::from_evaluation(&sample_result(), 42);
+    let receipt = wire.clone().try_into_receipt().unwrap();
+    assert_eq!(
+        computed_admissibility_receipt_digest(&receipt),
+        wire.receipt_digest
+    );
+    assert_eq!(validate_admissibility_receipt(&receipt), Ok(()));
 }
 
 #[test]

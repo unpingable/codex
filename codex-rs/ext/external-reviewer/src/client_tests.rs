@@ -174,6 +174,26 @@ async fn wrong_protocol_version_fails_closed() {
 }
 
 #[tokio::test]
+async fn inconsistent_receipt_identity_fails_at_response_intake() {
+    let (_dir, _reviewer, _handle, client) =
+        spawn_daemon(decide(DaemonBehavior::InvalidReceipt)).await;
+    let error = client
+        .review(sample_occurrence(), sample_action())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("invalid admissibility receipt"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message()
+            .contains("does not match its exact transcript"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn non_socket_path_fails_closed() {
     let dir = tempdir().unwrap();
     let file_path = dir.path().join("regular-file");

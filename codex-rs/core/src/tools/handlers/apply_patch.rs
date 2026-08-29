@@ -519,6 +519,10 @@ impl ApplyPatchHandler {
 }
 
 impl CoreToolRuntime for ApplyPatchHandler {
+    fn exact_authorization_mechanics(&self) -> crate::tools::registry::ExactAuthorizationMechanics {
+        crate::tools::registry::ExactAuthorizationMechanics::PreparedApplyPatch
+    }
+
     fn handle_with_lifecycle(
         &self,
         invocation: ToolInvocation,

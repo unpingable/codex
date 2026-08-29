@@ -10,6 +10,7 @@
 use codex_extension_api::AdmissibilityReceiptV1;
 use codex_external_reviewer::ReviewAction;
 use codex_external_reviewer::ReviewOccurrence;
+use codex_external_reviewer::validate_admissibility_receipt;
 use uuid::Uuid;
 
 use crate::canonical::action_digest;
@@ -69,6 +70,11 @@ pub fn build_request(
     action: &ReviewAction,
     admissibility: &AdmissibilityReceiptV1,
 ) -> Result<AuthorizationRequestV1, AuthorizationTransportError> {
+    validate_admissibility_receipt(admissibility).map_err(|error| {
+        AuthorizationTransportError::new(format!(
+            "admissibility receipt identity is inconsistent: {error}"
+        ))
+    })?;
     let action_value = serde_json::to_value(action).map_err(|error| {
         AuthorizationTransportError::new(format!("failed to serialize review action: {error}"))
     })?;

@@ -12,6 +12,7 @@ use codex_external_reviewer::ReviewEnvironmentV1;
 use codex_external_reviewer::ReviewOccurrence;
 use codex_external_reviewer::ToolCallSourceV1;
 use codex_external_reviewer::ToolPayloadV1;
+use codex_external_reviewer::computed_admissibility_receipt_digest;
 use pretty_assertions::assert_eq;
 use tempfile::tempdir;
 
@@ -54,7 +55,7 @@ fn sample_action() -> ReviewAction {
 }
 
 fn sample_receipt() -> AdmissibilityReceiptV1 {
-    AdmissibilityReceiptV1 {
+    let mut receipt = AdmissibilityReceiptV1 {
         profile_id: "profile-1".to_string(),
         profile_revision: "rev-A".to_string(),
         evaluation_time: 42,
@@ -65,8 +66,10 @@ fn sample_receipt() -> AdmissibilityReceiptV1 {
             qualifier_id: Some("qualifier-1".to_string()),
             qualifier_revision: Some("rev-1".to_string()),
         }],
-        receipt_digest: format!("sha256:{}", "e".repeat(64)),
-    }
+        receipt_digest: String::new(),
+    };
+    receipt.receipt_digest = computed_admissibility_receipt_digest(&receipt);
+    receipt
 }
 
 fn sample_request() -> crate::protocol::AuthorizationRequestV1 {

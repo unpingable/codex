@@ -83,6 +83,8 @@ pub enum AuthorizationLifecycleOutcomeV1 {
     OutcomeUnknown,
     PriorOutcomeUnknown,
     OccurrenceAlreadyResolved,
+    MissingAdmissibility,
+    UnsupportedActionFamily,
     Authorized,
     HostedFilePreparationUnmodeled,
     DocketCustodyRefused,

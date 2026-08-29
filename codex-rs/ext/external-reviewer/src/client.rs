@@ -189,7 +189,13 @@ impl ExternalReviewerClient {
             ReviewDecisionV1::Continue => ReviewVerdict::Continue {
                 admissibility: response
                     .admissibility
-                    .map(WireAdmissibilityReceiptV1::into_receipt),
+                    .map(WireAdmissibilityReceiptV1::try_into_receipt)
+                    .transpose()
+                    .map_err(|error| {
+                        ReviewTransportError::new(format!(
+                            "reviewer returned an invalid admissibility receipt: {error}"
+                        ))
+                    })?,
             },
             ReviewDecisionV1::Refuse { reason } => ReviewVerdict::Refuse { reason },
             ReviewDecisionV1::Indeterminate { reason } => ReviewVerdict::Indeterminate { reason },

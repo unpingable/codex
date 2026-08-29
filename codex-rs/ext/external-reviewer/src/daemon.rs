@@ -33,6 +33,8 @@ use crate::protocol::ReviewDecisionV1;
 use crate::protocol::ReviewRequest;
 use crate::protocol::ReviewResponse;
 use crate::protocol::ReviewStage;
+use crate::receipt::WireAdmissibilityEvidenceUseV1;
+use crate::receipt::WireAdmissibilityReceiptV1;
 
 /// What the daemon does with a matched request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub enum DaemonBehavior {
     Oversized,
     /// Send a valid response with an unknown protocol version.
     WrongVersion,
+    /// Send a Continue response whose receipt digest does not bind its fields.
+    InvalidReceipt,
 }
 
 impl DaemonBehavior {
@@ -246,6 +250,29 @@ impl ReferenceReviewer {
                 let mut response =
                     ReviewResponse::new(request.request_id.clone(), ReviewDecisionV1::Continue);
                 response.protocol = "codex.review.v0".to_string();
+                framing::write_frame(
+                    &mut stream,
+                    &serde_json::to_vec(&response)?,
+                    MAX_RESPONSE_FRAME_BYTES,
+                )
+                .await?;
+            }
+            DaemonBehavior::InvalidReceipt => {
+                let response =
+                    ReviewResponse::new(request.request_id.clone(), ReviewDecisionV1::Continue)
+                        .with_admissibility(Some(WireAdmissibilityReceiptV1 {
+                            profile_id: "substitution-fixture".to_string(),
+                            profile_revision: "1".to_string(),
+                            evaluation_time: 42,
+                            evidence_used: vec![WireAdmissibilityEvidenceUseV1 {
+                                requirement_id: "req-1".to_string(),
+                                fact_id: "fact-1".to_string(),
+                                receipt_id: None,
+                                qualifier_id: None,
+                                qualifier_revision: None,
+                            }],
+                            receipt_digest: format!("sha256:{}", "e".repeat(64)),
+                        }));
                 framing::write_frame(
                     &mut stream,
                     &serde_json::to_vec(&response)?,

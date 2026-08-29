@@ -410,6 +410,10 @@ impl ExecCommandHandler {
 }
 
 impl CoreToolRuntime for ExecCommandHandler {
+    fn exact_authorization_mechanics(&self) -> crate::tools::registry::ExactAuthorizationMechanics {
+        crate::tools::registry::ExactAuthorizationMechanics::GenericToolOrchestrator
+    }
+
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         matches!(payload, ToolPayload::Function { .. })
     }

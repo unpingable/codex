@@ -108,19 +108,20 @@ fn response_without_admissibility_deserializes_as_none() {
 
 #[test]
 fn response_round_trip_with_admissibility_receipt() {
-    let receipt = crate::receipt::WireAdmissibilityReceiptV1 {
+    let mut receipt = crate::receipt::WireAdmissibilityReceiptV1 {
         profile_id: "profile-1".to_string(),
         profile_revision: "rev-A".to_string(),
         evaluation_time: 42,
         evidence_used: vec![crate::receipt::WireAdmissibilityEvidenceUseV1 {
             requirement_id: "req-1".to_string(),
             fact_id: "fact-1".to_string(),
-            receipt_id: Some(format!("sha256:{}", "a".repeat(64))),
+            receipt_id: None,
             qualifier_id: None,
-            qualifier_revision: Some("rev-1".to_string()),
+            qualifier_revision: None,
         }],
-        receipt_digest: format!("sha256:{}", "b".repeat(64)),
+        receipt_digest: String::new(),
     };
+    receipt.receipt_digest = receipt.computed_digest();
     let response = ReviewResponse::new("request-1".to_string(), ReviewDecisionV1::Continue)
         .with_admissibility(Some(receipt));
     let bytes = serde_json::to_vec(&response).unwrap();

@@ -84,24 +84,58 @@ impl WireAdmissibilityReceiptV1 {
                 qualifier_revision: used.qualifier_revision.clone(),
             })
             .collect();
-        let digest_input = json!({
-            "evaluation_time": evaluation_time,
-            "evidence_used": evidence_used,
-            "profile_id": result.profile_id,
-            "profile_revision": result.profile_revision,
-        });
+        let receipt_digest = compute_digest(
+            &result.profile_id,
+            &result.profile_revision,
+            evaluation_time,
+            evidence_used.iter().map(|used| {
+                evidence_value(
+                    &used.requirement_id,
+                    &used.fact_id,
+                    used.receipt_id.as_deref(),
+                    used.qualifier_id.as_deref(),
+                    used.qualifier_revision.as_deref(),
+                )
+            }),
+        );
         Self {
             profile_id: result.profile_id.clone(),
             profile_revision: result.profile_revision.clone(),
             evaluation_time,
             evidence_used,
-            receipt_digest: sha256_digest(canonical_json(&digest_input).as_bytes()),
+            receipt_digest,
         }
     }
 
-    /// Converts into the extension-api receipt carried by review decisions.
-    pub fn into_receipt(self) -> AdmissibilityReceiptV1 {
-        AdmissibilityReceiptV1 {
+    /// Recomputes the documented exact transcript digest.
+    #[must_use]
+    pub fn computed_digest(&self) -> String {
+        compute_digest(
+            &self.profile_id,
+            &self.profile_revision,
+            self.evaluation_time,
+            self.evidence_used.iter().map(|used| {
+                evidence_value(
+                    &used.requirement_id,
+                    &used.fact_id,
+                    used.receipt_id.as_deref(),
+                    used.qualifier_id.as_deref(),
+                    used.qualifier_revision.as_deref(),
+                )
+            }),
+        )
+    }
+
+    /// Validates that receipt_digest names these exact receipt fields.
+    pub fn validate_digest(&self) -> Result<(), String> {
+        validate_digest(&self.receipt_digest, self.computed_digest())
+    }
+
+    /// Validates and converts into the extension-api receipt carried by review
+    /// decisions. Untrusted reviewer responses must use this conversion.
+    pub fn try_into_receipt(self) -> Result<AdmissibilityReceiptV1, String> {
+        self.validate_digest()?;
+        Ok(AdmissibilityReceiptV1 {
             profile_id: self.profile_id,
             profile_revision: self.profile_revision,
             evaluation_time: self.evaluation_time,
@@ -117,8 +151,75 @@ impl WireAdmissibilityReceiptV1 {
                 })
                 .collect(),
             receipt_digest: self.receipt_digest,
-        }
+        })
     }
+}
+
+fn evidence_value(
+    requirement_id: &str,
+    fact_id: &str,
+    receipt_id: Option<&str>,
+    qualifier_id: Option<&str>,
+    qualifier_revision: Option<&str>,
+) -> serde_json::Value {
+    json!({
+        "fact_id": fact_id,
+        "qualifier_id": qualifier_id,
+        "qualifier_revision": qualifier_revision,
+        "receipt_id": receipt_id,
+        "requirement_id": requirement_id,
+    })
+}
+
+fn compute_digest(
+    profile_id: &str,
+    profile_revision: &str,
+    evaluation_time: i64,
+    evidence_used: impl Iterator<Item = serde_json::Value>,
+) -> String {
+    let digest_input = json!({
+        "evaluation_time": evaluation_time,
+        "evidence_used": evidence_used.collect::<Vec<_>>(),
+        "profile_id": profile_id,
+        "profile_revision": profile_revision,
+    });
+    sha256_digest(canonical_json(&digest_input).as_bytes())
+}
+
+fn validate_digest(actual: &str, expected: String) -> Result<(), String> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err("admissibility receipt digest does not match its exact transcript".to_string())
+    }
+}
+
+/// Recomputes the canonical digest for an extension-api receipt using the
+/// transcript owned and documented by this module.
+#[must_use]
+pub fn computed_admissibility_receipt_digest(receipt: &AdmissibilityReceiptV1) -> String {
+    compute_digest(
+        &receipt.profile_id,
+        &receipt.profile_revision,
+        receipt.evaluation_time,
+        receipt.evidence_used.iter().map(|used| {
+            evidence_value(
+                &used.requirement_id,
+                &used.fact_id,
+                used.receipt_id.as_deref(),
+                used.qualifier_id.as_deref(),
+                used.qualifier_revision.as_deref(),
+            )
+        }),
+    )
+}
+
+/// Validates an extension-api receipt against the canonical transcript.
+pub fn validate_admissibility_receipt(receipt: &AdmissibilityReceiptV1) -> Result<(), String> {
+    validate_digest(
+        &receipt.receipt_digest,
+        computed_admissibility_receipt_digest(receipt),
+    )
 }
 
 #[cfg(test)]

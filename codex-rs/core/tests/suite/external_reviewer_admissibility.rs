@@ -16,6 +16,7 @@ use codex_config::types::AppToolApproval;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_extension_api::ApplyPatchPreparedReviewOutcome;
+use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistry;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::McpPreparedReviewOutcome;
@@ -24,8 +25,16 @@ use codex_extension_api::ToolDispatchReviewOutcome;
 use codex_extension_api::ToolFinishInput;
 use codex_extension_api::ToolLifecycleContributor;
 use codex_extension_api::ToolLifecycleFuture;
+use codex_external_reviewer::AuthorizationAttemptV1;
+use codex_external_reviewer::AuthorizedOccurrenceV1;
 use codex_external_reviewer::EvalDecisionV1;
 use codex_external_reviewer::EvidenceSetV1;
+use codex_external_reviewer::ExactAuthorizationContributor;
+use codex_external_reviewer::ExactAuthorizationContributorHandle;
+use codex_external_reviewer::ExactAuthorizationDecisionV1;
+use codex_external_reviewer::ExactAuthorizationFailureKindV1;
+use codex_external_reviewer::ExactAuthorizationFailureV1;
+use codex_external_reviewer::ExactAuthorizationInputV1;
 use codex_external_reviewer::ExternalReviewer;
 use codex_external_reviewer::ExternalReviewerConfig;
 use codex_external_reviewer::NQ_RECEIPTS_SCHEMA_V1;
@@ -79,6 +88,73 @@ const MCP_APPROVAL_QUESTION_PREFIX: &str = "mcp_tool_call_approval";
 #[derive(Default)]
 struct FinishRecorder {
     finishes: Mutex<Vec<ToolCallOutcome>>,
+}
+
+#[derive(Clone, Copy)]
+enum ExactAuthorizationFixtureOutcome {
+    Refused,
+    Indeterminate,
+    OutcomeUnknown,
+    Authorized,
+}
+
+struct RecordingExactAuthorizer {
+    outcome: ExactAuthorizationFixtureOutcome,
+    attempts: Mutex<Vec<AuthorizationAttemptV1>>,
+}
+
+impl RecordingExactAuthorizer {
+    fn new(outcome: ExactAuthorizationFixtureOutcome) -> Self {
+        Self {
+            outcome,
+            attempts: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ExactAuthorizationContributor for RecordingExactAuthorizer {
+    fn authorize<'a>(
+        &'a self,
+        input: ExactAuthorizationInputV1<'a>,
+    ) -> ExtensionFuture<'a, Result<ExactAuthorizationDecisionV1, ExactAuthorizationFailureV1>>
+    {
+        Box::pin(async move {
+            lock(&self.attempts).push(input.attempt);
+            match self.outcome {
+                ExactAuthorizationFixtureOutcome::Refused => {
+                    Ok(ExactAuthorizationDecisionV1::Refused {
+                        code: "absent_standing".to_string(),
+                        reason: "no standing mandate".to_string(),
+                    })
+                }
+                ExactAuthorizationFixtureOutcome::Indeterminate => {
+                    Ok(ExactAuthorizationDecisionV1::Indeterminate {
+                        kinds: vec!["external_boundary_unavailable".to_string()],
+                        reason: "standing could not be established".to_string(),
+                    })
+                }
+                ExactAuthorizationFixtureOutcome::OutcomeUnknown => {
+                    Err(ExactAuthorizationFailureV1 {
+                        kind: ExactAuthorizationFailureKindV1::OutcomeUnknown,
+                        message: "request custody exists but the result is unknown".to_string(),
+                    })
+                }
+                ExactAuthorizationFixtureOutcome::Authorized => Ok(
+                    ExactAuthorizationDecisionV1::Authorized(AuthorizedOccurrenceV1 {
+                        campaign_id: "iron-chorus-test".to_string(),
+                        ag_occurrence_id: "occurrence-test-1".to_string(),
+                        authorization_ref: "authorization-test-1".to_string(),
+                        spend_ref: "spend-test-1".to_string(),
+                        issuance_ref: "issuance-test-1".to_string(),
+                        standing_resolution_ref: "standing-test-1".to_string(),
+                        mandate_ref: "mandate-test-1".to_string(),
+                        standing_expires_at_unix_ms: 2_000,
+                        evaluated_at_unix_ms: 1_000,
+                    }),
+                ),
+            }
+        })
+    }
 }
 
 impl ToolLifecycleContributor for FinishRecorder {
@@ -244,6 +320,176 @@ async fn mount_follow_up(server: &MockServer) -> core_test_support::responses::R
         ]),
     )
     .await
+}
+
+async fn run_exact_authorization_stop_case(
+    outcome: ExactAuthorizationFixtureOutcome,
+    call_id: &str,
+    expected_feedback: &str,
+) -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let daemon = start_profile_daemon(generic_exec_profile(json!(null))).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            None,
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let authorizer = Arc::new(RecordingExactAuthorizer::new(outcome));
+    let contributor: Arc<dyn ExactAuthorizationContributor> = authorizer.clone();
+    test.codex
+        .thread_extension_data()
+        .insert(ExactAuthorizationContributorHandle::from_arc(contributor));
+    let effect_path = test.workspace_path(call_id);
+    mount_exec(
+        &server,
+        call_id,
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    let follow_up = mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    let EventMsg::ExecApprovalRequest(approval) = event else {
+        panic!("admissibility Continue must reach native approval before exact authorization");
+    };
+    assert!(!effect_path.exists());
+    assert!(lock(&authorizer.attempts).is_empty());
+
+    test.codex
+        .submit(Op::ExecApproval {
+            id: approval.effective_approval_id(),
+            turn_id: None,
+            decision: ReviewDecision::Approved,
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert!(!effect_path.exists());
+    assert_eq!(
+        lock(&authorizer.attempts).as_slice(),
+        [AuthorizationAttemptV1::Initial]
+    );
+    assert_eq!(
+        lock(&recorder.finishes).as_slice(),
+        [ToolCallOutcome::Failed {
+            handler_executed: false,
+        }]
+    );
+    let feedback =
+        serde_json::to_string(&follow_up.single_request().function_call_output(call_id))?;
+    assert!(feedback.contains(expected_feedback), "{feedback}");
+    assert_eq!(lock(&daemon.reviewer.evaluations()).len(), 1);
+    daemon.handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exact_authorization_outcomes_stop_before_exec_handler_effect() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    for (outcome, call_id, expected_feedback) in [
+        (
+            ExactAuthorizationFixtureOutcome::Refused,
+            "exact-auth-refused",
+            "AG refused exact authorization (absent_standing)",
+        ),
+        (
+            ExactAuthorizationFixtureOutcome::Indeterminate,
+            "exact-auth-indeterminate",
+            "AG authorization was indeterminate",
+        ),
+        (
+            ExactAuthorizationFixtureOutcome::OutcomeUnknown,
+            "exact-auth-outcome-unknown",
+            "AG authorization result is unknown",
+        ),
+        (
+            ExactAuthorizationFixtureOutcome::Authorized,
+            "exact-auth-docket-unavailable",
+            "canonical Docket custody provenance is unavailable",
+        ),
+    ] {
+        run_exact_authorization_stop_case(outcome, call_id, expected_feedback).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_denial_precedes_exact_authorization_and_has_zero_effect() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let daemon = start_profile_daemon(generic_exec_profile(json!(null))).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let test = test_codex()
+        .with_extensions(build_extensions(
+            daemon.socket_path.clone(),
+            None,
+            recorder.clone(),
+        ))
+        .with_config(disable_hosted_tools)
+        .build_with_auto_env(&server)
+        .await?;
+    let authorizer = Arc::new(RecordingExactAuthorizer::new(
+        ExactAuthorizationFixtureOutcome::Authorized,
+    ));
+    let contributor: Arc<dyn ExactAuthorizationContributor> = authorizer.clone();
+    test.codex
+        .thread_extension_data()
+        .insert(ExactAuthorizationContributorHandle::from_arc(contributor));
+    let effect_path = test.workspace_path("native-denial-no-effect");
+    mount_exec(
+        &server,
+        "native-denial-no-authorization",
+        &format!("touch {}", effect_path.display()),
+    )
+    .await;
+    mount_follow_up(&server).await;
+
+    start_command_turn(&test).await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::ExecApprovalRequest(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    let EventMsg::ExecApprovalRequest(approval) = event else {
+        panic!("expected native approval request");
+    };
+    test.codex
+        .submit(Op::ExecApproval {
+            id: approval.effective_approval_id(),
+            turn_id: None,
+            decision: ReviewDecision::Denied {
+                rejection: "denied by qualification fixture".to_string(),
+            },
+        })
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    assert!(!effect_path.exists());
+    assert!(lock(&authorizer.attempts).is_empty());
+    daemon.handle.abort();
+    Ok(())
 }
 
 // --- Generic stage through declarative profiles ---

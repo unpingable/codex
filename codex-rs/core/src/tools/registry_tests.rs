@@ -34,6 +34,83 @@ impl ToolExecutor<ToolInvocation> for TestHandler {
 
 impl CoreToolRuntime for TestHandler {}
 
+struct CountingUnsupportedHandler {
+    calls: Arc<AtomicUsize>,
+}
+
+impl ToolExecutor<ToolInvocation> for CountingUnsupportedHandler {
+    fn tool_name(&self) -> codex_tools::ToolName {
+        codex_tools::ToolName::plain("unsupported_direct_tool")
+    }
+
+    fn spec(&self) -> codex_tools::ToolSpec {
+        test_spec(&self.tool_name())
+    }
+
+    fn handle(&self, _invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(
+                Box::new(crate::tools::context::FunctionToolOutput::from_text(
+                    "unexpected effect".to_string(),
+                    Some(true),
+                )) as Box<dyn crate::tools::context::ToolOutput>,
+            )
+        })
+    }
+}
+
+impl CoreToolRuntime for CountingUnsupportedHandler {}
+
+struct ContinueWithAdmissibility;
+
+impl codex_extension_api::ToolDispatchReviewContributor for ContinueWithAdmissibility {
+    fn review<'a>(
+        &'a self,
+        _input: &'a codex_extension_api::ToolDispatchReviewInput<'a>,
+    ) -> codex_extension_api::ToolDispatchReviewFuture<'a> {
+        Box::pin(async {
+            let mut receipt = codex_extension_api::AdmissibilityReceiptV1 {
+                profile_id: "registry-qualified".to_string(),
+                profile_revision: "1".to_string(),
+                evaluation_time: 42,
+                evidence_used: Vec::new(),
+                receipt_digest: String::new(),
+            };
+            receipt.receipt_digest =
+                codex_external_reviewer::computed_admissibility_receipt_digest(&receipt);
+            Ok(codex_extension_api::ToolDispatchReviewDecision::Continue {
+                admissibility: Some(receipt),
+            })
+        })
+    }
+}
+
+struct NeverCalledExactAuthorizer {
+    calls: Arc<AtomicUsize>,
+}
+
+impl codex_external_reviewer::ExactAuthorizationContributor for NeverCalledExactAuthorizer {
+    fn authorize<'a>(
+        &'a self,
+        _input: codex_external_reviewer::ExactAuthorizationInputV1<'a>,
+    ) -> codex_extension_api::ExtensionFuture<
+        'a,
+        Result<
+            codex_external_reviewer::ExactAuthorizationDecisionV1,
+            codex_external_reviewer::ExactAuthorizationFailureV1,
+        >,
+    > {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(codex_external_reviewer::ExactAuthorizationFailureV1 {
+                kind: codex_external_reviewer::ExactAuthorizationFailureKindV1::Infrastructure,
+                message: "unsupported family must stop before authorization".to_string(),
+            })
+        })
+    }
+}
+
 struct ReadinessTestHandler {
     handler: TestHandler,
     readiness_waits: Arc<AtomicUsize>,
@@ -709,6 +786,52 @@ async fn dispatch_uses_canonical_tool_names_for_lifecycle_contributors() -> anyh
         .collect::<Vec<_>>();
     assert_eq!(expected, actual);
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn unsupported_direct_handler_stops_before_handler_or_authorizer() -> anyhow::Result<()> {
+    let (mut session, turn) = crate::session::tests::make_session_and_context().await;
+    let mut builder = codex_extension_api::ExtensionRegistryBuilder::<crate::config::Config>::new();
+    builder.tool_dispatch_review_contributor(Arc::new(ContinueWithAdmissibility));
+    session.services.extensions = Arc::new(builder.build());
+
+    let authorization_calls = Arc::new(AtomicUsize::new(0));
+    session.services.thread_extension_data.insert(
+        codex_external_reviewer::ExactAuthorizationContributorHandle::new(
+            NeverCalledExactAuthorizer {
+                calls: Arc::clone(&authorization_calls),
+            },
+        ),
+    );
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+    let registry = ToolRegistry::with_handler_for_test(Arc::new(CountingUnsupportedHandler {
+        calls: Arc::clone(&handler_calls),
+    }));
+    let result = registry
+        .dispatch_any_with_terminal_outcome(
+            test_invocation(
+                Arc::new(session),
+                Arc::new(turn),
+                "unsupported-direct-call",
+                codex_tools::ToolName::plain("unsupported_direct_tool"),
+            ),
+            /*terminal_outcome_reached*/ None,
+        )
+        .await;
+
+    let error = match result {
+        Ok(_) => panic!("unsupported family must fail closed"),
+        Err(error) => error,
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("has no post-native-approval mechanics gate"),
+        "{error}"
+    );
+    assert_eq!(handler_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(authorization_calls.load(Ordering::Relaxed), 0);
     Ok(())
 }
 

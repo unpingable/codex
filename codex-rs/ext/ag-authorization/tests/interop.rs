@@ -24,6 +24,7 @@ use codex_external_reviewer::ReviewOccurrence;
 use codex_external_reviewer::ReviewStage;
 use codex_external_reviewer::ToolCallSourceV1;
 use codex_external_reviewer::ToolPayloadV1;
+use codex_external_reviewer::computed_admissibility_receipt_digest;
 
 /// Kill-on-drop guard so a failing assertion can never leak a daemon
 /// process (a leaked child holds the test harness's stdout pipe open).
@@ -79,7 +80,7 @@ async fn real_daemon_authorizes_then_local_custody_refuses_replay() {
             state: EnvironmentStateV1::Ready,
         }],
     });
-    let receipt = AdmissibilityReceiptV1 {
+    let mut receipt = AdmissibilityReceiptV1 {
         profile_id: "interop-profile".to_string(),
         profile_revision: "rev-1".to_string(),
         evaluation_time: (now_unix_ms() / 1_000) as i64,
@@ -90,8 +91,9 @@ async fn real_daemon_authorizes_then_local_custody_refuses_replay() {
             qualifier_id: Some("interop-qualifier".to_string()),
             qualifier_revision: Some("rev-1".to_string()),
         }],
-        receipt_digest: format!("sha256:{}", "e".repeat(64)),
+        receipt_digest: String::new(),
     };
+    receipt.receipt_digest = computed_admissibility_receipt_digest(&receipt);
     let request = build_request(&occurrence, &action, &receipt).expect("build request");
 
     // Hand-authored standing store: one active mandate over this exact
