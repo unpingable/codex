@@ -25,6 +25,7 @@ use crate::tools::sandboxing::ToolRuntime;
 use crate::tools::sandboxing::default_exec_approval_requirement;
 use crate::tools::sandboxing::sandbox_override_for_first_attempt;
 use crate::tools::sandboxing::unsandboxed_execution_allowed;
+use codex_external_reviewer::AuthorizationAttemptV1;
 use codex_otel::ToolDecisionSource;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::SandboxErr;
@@ -58,11 +59,28 @@ impl ToolOrchestrator {
         req: &Rq,
         tool_ctx: &ToolCtx,
         attempt: &SandboxAttempt<'_>,
+        authorization_attempt: AuthorizationAttemptV1,
         network_approval_spec: Option<NetworkApprovalSpec>,
     ) -> (Result<Out, ToolError>, Option<DeferredNetworkApproval>)
     where
         T: ToolRuntime<Rq, Out>,
     {
+        if let Err(stop) =
+            crate::tools::authorization_continuation::authorize_after_native_approval(
+                tool_ctx.session.as_ref(),
+                tool_ctx.step_context.turn.extension_data.as_ref(),
+                &tool_ctx.call_id,
+                authorization_attempt,
+            )
+            .await
+        {
+            tracing::warn!(
+                call_id = %tool_ctx.call_id,
+                authorization_outcome = ?stop.outcome(),
+                "exact authorization stopped mechanics attempt"
+            );
+            return (Err(ToolError::Rejected(stop.model_feedback())), None);
+        }
         let network_approval = match begin_network_approval(
             &tool_ctx.session,
             &tool_ctx.step_context.turn,
@@ -303,8 +321,15 @@ impl ToolOrchestrator {
         };
 
         let initial_attempt_start = Instant::now();
-        let (first_result, first_deferred_network_approval) =
-            Self::run_attempt(tool, req, tool_ctx, &initial_attempt, network_approval_spec).await;
+        let (first_result, first_deferred_network_approval) = Self::run_attempt(
+            tool,
+            req,
+            tool_ctx,
+            &initial_attempt,
+            AuthorizationAttemptV1::Initial,
+            network_approval_spec,
+        )
+        .await;
         let initial_duration = initial_attempt_start.elapsed();
         // 3) A failed first attempt only permits selecting another
         //    policy-permitted attempt when the failure is a sandbox denial or
@@ -499,8 +524,15 @@ impl ToolOrchestrator {
         // Second attempt.
         let network_approval_spec = tool.network_approval_spec(req, tool_ctx);
         let escalated_attempt_start = Instant::now();
-        let (retry_result, retry_deferred_network_approval) =
-            Self::run_attempt(tool, req, tool_ctx, &retry_attempt, network_approval_spec).await;
+        let (retry_result, retry_deferred_network_approval) = Self::run_attempt(
+            tool,
+            req,
+            tool_ctx,
+            &retry_attempt,
+            AuthorizationAttemptV1::Alternate,
+            network_approval_spec,
+        )
+        .await;
         let escalated_duration = escalated_attempt_start.elapsed();
         match retry_result {
             Ok(output) => {

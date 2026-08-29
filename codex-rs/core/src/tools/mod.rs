@@ -1,5 +1,6 @@
 mod apply_patch_review;
 mod approvals;
+pub(crate) mod authorization_continuation;
 pub(crate) mod code_mode;
 pub(crate) mod context;
 mod control_tool_analytics;

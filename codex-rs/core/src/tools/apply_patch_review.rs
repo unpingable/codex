@@ -8,6 +8,8 @@ use codex_extension_api::ApplyPatchPreparedReviewDecision;
 use codex_extension_api::ApplyPatchPreparedReviewInput;
 use codex_extension_api::ApplyPatchPreparedReviewOutcome;
 use codex_extension_api::ApplyPatchPreparedUpdateMode;
+use codex_external_reviewer::ExactAuthorizationContinuationV1;
+use codex_external_reviewer::apply_patch_authorization_continuation;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_utils_string::truncate_middle_with_token_budget;
 
@@ -57,10 +59,10 @@ pub(crate) async fn review_prepared_apply_patch(
     approval_requirement: &ExecApprovalRequirement,
     additional_permissions: Option<&AdditionalPermissionProfile>,
     permissions_preapproved: bool,
-) -> Result<(), ApplyPatchPreparedReviewStop> {
+) -> Result<Option<ExactAuthorizationContinuationV1>, ApplyPatchPreparedReviewStop> {
     let extensions = &tool_ctx.session.services.extensions;
     if !extensions.has_apply_patch_prepared_review_contributors() {
-        return Ok(());
+        return Ok(None);
     }
 
     let mut entries = action.changes().iter().collect::<Vec<_>>();
@@ -127,7 +129,9 @@ pub(crate) async fn review_prepared_apply_patch(
     };
 
     match extensions.review_prepared_apply_patch(&input).await {
-        Ok(ApplyPatchPreparedReviewDecision::Continue { .. }) => Ok(()),
+        Ok(ApplyPatchPreparedReviewDecision::Continue { admissibility }) => Ok(
+            admissibility.map(|receipt| apply_patch_authorization_continuation(&input, receipt))
+        ),
         Ok(ApplyPatchPreparedReviewDecision::Refuse { reason }) => {
             Err(ApplyPatchPreparedReviewStop::Refused { reason })
         }

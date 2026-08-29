@@ -223,7 +223,7 @@ pub(crate) async fn handle_mcp_tool_call(
                 .unwrap_or_else(|| JsonValue::Object(serde_json::Map::new())),
         });
     }
-    if let Err(stop) = review_prepared_mcp_call(
+    let authorization_continuation = match review_prepared_mcp_call(
         &sess,
         step_context,
         &call_id,
@@ -235,34 +235,42 @@ pub(crate) async fn handle_mcp_tool_call(
     )
     .await
     {
-        let outcome = stop.outcome();
-        tracing::warn!(
-            tool_name = %invocation_tool_name,
-            call_id = %call_id,
-            mcp_prepared_review_outcome = ?outcome,
-            "prepared MCP review stopped tool call"
-        );
-        let _ = notify_mcp_tool_call_skip(
-            sess.as_ref(),
-            turn_context.as_ref(),
-            &call_id,
-            invocation,
-            item_metadata.clone(),
-            stop.model_feedback(),
-            /*already_started*/ false,
-        )
-        .await;
-        emit_mcp_call_metrics(
-            turn_context.as_ref(),
-            &McpCallMetricOutcome::from_status("error"),
-            &server,
-            &tool_name,
-            connector_id.as_deref(),
-            connector_name.as_deref(),
-            /*duration*/ None,
-        );
-        return Err(stop);
-    }
+        Ok(continuation) => continuation,
+        Err(stop) => {
+            let outcome = stop.outcome();
+            tracing::warn!(
+                tool_name = %invocation_tool_name,
+                call_id = %call_id,
+                mcp_prepared_review_outcome = ?outcome,
+                "prepared MCP review stopped tool call"
+            );
+            let _ = notify_mcp_tool_call_skip(
+                sess.as_ref(),
+                turn_context.as_ref(),
+                &call_id,
+                invocation,
+                item_metadata.clone(),
+                stop.model_feedback(),
+                /*already_started*/ false,
+            )
+            .await;
+            emit_mcp_call_metrics(
+                turn_context.as_ref(),
+                &McpCallMetricOutcome::from_status("error"),
+                &server,
+                &tool_name,
+                connector_id.as_deref(),
+                connector_name.as_deref(),
+                /*duration*/ None,
+            );
+            return Err(stop);
+        }
+    };
+    crate::tools::authorization_continuation::replace_continuation(
+        step_context.turn.extension_data.as_ref(),
+        &call_id,
+        authorization_continuation,
+    );
     sess.register_mcp_tool_approval_metadata(turn_context, &call_id, &invocation, metadata.clone())
         .await;
     notify_mcp_tool_call_started(
@@ -300,6 +308,14 @@ pub(crate) async fn handle_mcp_tool_call(
             | ReviewDecision::ApprovedMcpPolicyAmendment
             | ReviewDecision::ApprovedExecpolicyAmendment { .. }
             | ReviewDecision::NetworkPolicyAmendment { .. }) => {
+                crate::tools::authorization_continuation::authorize_after_native_approval(
+                    sess.as_ref(),
+                    step_context.turn.extension_data.as_ref(),
+                    &call_id,
+                    codex_external_reviewer::AuthorizationAttemptV1::Initial,
+                )
+                .await
+                .map_err(McpPreparedReviewStop::Authorization)?;
                 return Ok(handle_approved_mcp_tool_call(
                     &sess,
                     step_context.as_ref(),
@@ -374,6 +390,14 @@ pub(crate) async fn handle_mcp_tool_call(
         });
     }
 
+    crate::tools::authorization_continuation::authorize_after_native_approval(
+        sess.as_ref(),
+        step_context.turn.extension_data.as_ref(),
+        &call_id,
+        codex_external_reviewer::AuthorizationAttemptV1::Initial,
+    )
+    .await
+    .map_err(McpPreparedReviewStop::Authorization)?;
     Ok(handle_approved_mcp_tool_call(
         &sess,
         step_context.as_ref(),

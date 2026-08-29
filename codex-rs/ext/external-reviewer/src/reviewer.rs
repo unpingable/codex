@@ -355,6 +355,183 @@ fn occurrence(
     }
 }
 
+/// Builds the exact owned generic action observed by a dispatch reviewer.
+pub fn generic_authorization_continuation(
+    input: &ToolDispatchReviewInput<'_>,
+    admissibility: codex_extension_api::AdmissibilityReceiptV1,
+) -> crate::ExactAuthorizationContinuationV1 {
+    let payload = match input.payload {
+        ToolPayload::Function { arguments } => ToolPayloadV1::Function {
+            arguments: arguments.clone(),
+        },
+        ToolPayload::ToolSearch { arguments } => ToolPayloadV1::ToolSearch {
+            arguments: serde_json::to_value(arguments).unwrap_or(serde_json::Value::Null),
+        },
+        ToolPayload::Custom { input } => ToolPayloadV1::Custom {
+            input: input.clone(),
+        },
+    };
+    crate::ExactAuthorizationContinuationV1 {
+        occurrence: occurrence(
+            input.session_id,
+            input.thread_id,
+            input.turn_id,
+            input.call_id,
+            ReviewStage::GenericToolProposal,
+        ),
+        action: ReviewAction::GenericToolProposal(GenericToolProposalV1 {
+            tool_name: input.tool_name.to_string(),
+            source: match &input.source {
+                ToolDispatchReviewSource::Direct => ToolCallSourceV1::Direct,
+                ToolDispatchReviewSource::DirectPlaintextMessage => {
+                    ToolCallSourceV1::DirectPlaintextMessage
+                }
+                ToolDispatchReviewSource::CodeMode {
+                    cell_id,
+                    runtime_tool_call_id,
+                } => ToolCallSourceV1::CodeMode {
+                    cell_id: cell_id.clone(),
+                    runtime_tool_call_id: runtime_tool_call_id.clone(),
+                },
+            },
+            payload,
+            permission_profile: serde_json::to_value(input.permission_profile)
+                .unwrap_or(serde_json::Value::Null),
+            environments: input
+                .environments
+                .iter()
+                .map(|environment| ReviewEnvironmentV1 {
+                    environment_id: environment.environment_id.to_string(),
+                    cwd: environment.cwd.to_string(),
+                    state: match environment.state {
+                        codex_extension_api::ToolDispatchEnvironmentState::Ready => {
+                            EnvironmentStateV1::Ready
+                        }
+                        codex_extension_api::ToolDispatchEnvironmentState::Starting => {
+                            EnvironmentStateV1::Starting
+                        }
+                    },
+                })
+                .collect(),
+        }),
+        admissibility,
+    }
+}
+
+/// Builds the exact owned prepared-patch action observed by its reviewer.
+pub fn apply_patch_authorization_continuation(
+    input: &ApplyPatchPreparedReviewInput<'_>,
+    admissibility: codex_extension_api::AdmissibilityReceiptV1,
+) -> crate::ExactAuthorizationContinuationV1 {
+    crate::ExactAuthorizationContinuationV1 {
+        occurrence: occurrence(
+            input.session_id,
+            input.thread_id,
+            input.turn_id,
+            input.call_id,
+            ReviewStage::PreparedApplyPatch,
+        ),
+        action: ReviewAction::PreparedApplyPatch(PreparedApplyPatchV1 {
+            tool_name: input.tool_name.to_string(),
+            environment_id: input.environment_id.to_string(),
+            cwd: input.action.cwd.to_string(),
+            permission_profile: serde_json::to_value(input.permission_profile)
+                .unwrap_or(serde_json::Value::Null),
+            approval_requirement: match input.approval_requirement {
+                codex_extension_api::ApplyPatchPreparedApprovalRequirement::Skip => {
+                    PatchApprovalRequirementV1::Skip
+                }
+                codex_extension_api::ApplyPatchPreparedApprovalRequirement::NeedsApproval => {
+                    PatchApprovalRequirementV1::NeedsApproval
+                }
+                codex_extension_api::ApplyPatchPreparedApprovalRequirement::Forbidden => {
+                    PatchApprovalRequirementV1::Forbidden
+                }
+            },
+            permissions_preapproved: input.permissions_preapproved,
+            update_mode: match input.action.update_mode {
+                ApplyPatchPreparedUpdateMode::NormalizeToLf => PatchUpdateModeV1::NormalizeToLf,
+                ApplyPatchPreparedUpdateMode::PreserveLineEndings => {
+                    PatchUpdateModeV1::PreserveLineEndings
+                }
+            },
+            changes: input
+                .action
+                .changes
+                .iter()
+                .map(|change| match change {
+                    codex_extension_api::ApplyPatchPreparedChange::Add { path, content } => {
+                        PreparedPatchChangeV1::Add {
+                            path: path.to_string(),
+                            content: (*content).to_string(),
+                        }
+                    }
+                    codex_extension_api::ApplyPatchPreparedChange::Delete {
+                        path,
+                        expected_content,
+                    } => PreparedPatchChangeV1::Delete {
+                        path: path.to_string(),
+                        expected_content: (*expected_content).to_string(),
+                    },
+                    codex_extension_api::ApplyPatchPreparedChange::Update {
+                        path,
+                        move_path,
+                        unified_diff,
+                        expected_new_content,
+                    } => PreparedPatchChangeV1::Update {
+                        path: path.to_string(),
+                        move_path: move_path.map(ToString::to_string),
+                        unified_diff: (*unified_diff).to_string(),
+                        expected_new_content: (*expected_new_content).to_string(),
+                    },
+                })
+                .collect(),
+        }),
+        admissibility,
+    }
+}
+
+/// Builds the exact owned prepared-MCP action observed by its reviewer.
+pub fn mcp_authorization_continuation(
+    input: &McpPreparedReviewInput<'_>,
+    admissibility: codex_extension_api::AdmissibilityReceiptV1,
+) -> crate::ExactAuthorizationContinuationV1 {
+    crate::ExactAuthorizationContinuationV1 {
+        occurrence: occurrence(
+            input.session_id,
+            input.thread_id,
+            input.turn_id,
+            input.call_id,
+            ReviewStage::PreparedMcpCall,
+        ),
+        action: ReviewAction::PreparedMcpCall(PreparedMcpCallV1 {
+            tool_name: input.tool_name.to_string(),
+            approval_mode: input.approval_mode,
+            permission_profile: serde_json::to_value(input.permission_profile)
+                .unwrap_or(serde_json::Value::Null),
+            server: input.action.server.to_string(),
+            tool: input.action.tool.to_string(),
+            server_origin: input.action.server_origin.map(ToString::to_string),
+            environment_id: input.action.environment_id.to_string(),
+            connector_id: input.action.connector_id.map(ToString::to_string),
+            connector_name: input.action.connector_name.map(ToString::to_string),
+            connected_account_email: input
+                .action
+                .connected_account_email
+                .map(ToString::to_string),
+            plugin_id: input.action.plugin_id.map(ToString::to_string),
+            annotations: McpToolAnnotationsV1 {
+                read_only_hint: input.action.annotations.read_only_hint,
+                destructive_hint: input.action.annotations.destructive_hint,
+                open_world_hint: input.action.annotations.open_world_hint,
+            },
+            arguments: input.action.arguments.cloned(),
+            openai_file_params: input.action.openai_file_params.cloned(),
+        }),
+        admissibility,
+    }
+}
+
 /// Installs the external reviewer into the extension registry.
 ///
 /// `resolve` runs at each thread start; returning `None` disables external

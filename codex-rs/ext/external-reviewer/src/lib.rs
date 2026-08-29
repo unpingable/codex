@@ -12,6 +12,7 @@
 //! used for qualification; real review policy lives in future services that
 //! speak the same protocol.
 
+mod authorization;
 mod canonical;
 mod client;
 mod daemon;
@@ -25,6 +26,16 @@ mod protocol;
 mod receipt;
 mod reviewer;
 
+pub use authorization::AuthorizationAttemptV1;
+pub use authorization::AuthorizationLifecycleOutcomeV1;
+pub use authorization::AuthorizedOccurrenceV1;
+pub use authorization::ExactAuthorizationContinuationV1;
+pub use authorization::ExactAuthorizationContributor;
+pub use authorization::ExactAuthorizationContributorHandle;
+pub use authorization::ExactAuthorizationDecisionV1;
+pub use authorization::ExactAuthorizationFailureKindV1;
+pub use authorization::ExactAuthorizationFailureV1;
+pub use authorization::ExactAuthorizationInputV1;
 pub use canonical::canonical_json;
 pub use canonical::sha256_digest;
 pub use client::DEFAULT_REVIEW_TIMEOUT;
@@ -89,4 +100,7 @@ pub use protocol::ToolPayloadV1;
 pub use receipt::WireAdmissibilityEvidenceUseV1;
 pub use receipt::WireAdmissibilityReceiptV1;
 pub use reviewer::ExternalReviewer;
+pub use reviewer::apply_patch_authorization_continuation;
+pub use reviewer::generic_authorization_continuation;
 pub use reviewer::install;
+pub use reviewer::mcp_authorization_continuation;

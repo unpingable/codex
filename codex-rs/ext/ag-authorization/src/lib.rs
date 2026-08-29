@@ -23,6 +23,7 @@
 mod authorizer;
 mod canonical;
 mod client;
+mod contributor;
 mod custody;
 mod protocol;
 mod test_daemon;
@@ -42,6 +43,7 @@ pub use client::AuthorizationReconciliationV1;
 pub use client::AuthorizationTransportError;
 pub use client::AuthorizationTransportFailureKindV1;
 pub use client::DEFAULT_AUTHORIZATION_TIMEOUT;
+pub use contributor::AgExactAuthorizationContributor;
 pub use protocol::ADMISSIBILITY_DECISION_CONTINUE;
 pub use protocol::AdmissibilityBlockV1;
 pub use protocol::AuthorizationActionV1;

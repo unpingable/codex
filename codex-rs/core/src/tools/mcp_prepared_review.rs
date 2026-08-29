@@ -4,6 +4,8 @@ use codex_extension_api::McpPreparedReviewDecision;
 use codex_extension_api::McpPreparedReviewInput;
 use codex_extension_api::McpPreparedReviewOutcome;
 use codex_extension_api::McpPreparedToolAnnotations;
+use codex_external_reviewer::ExactAuthorizationContinuationV1;
+use codex_external_reviewer::mcp_authorization_continuation;
 use codex_mcp::PreparedMcpCall;
 use codex_protocol::protocol::McpInvocation;
 use codex_tools::ToolName;
@@ -19,6 +21,7 @@ pub(crate) enum McpPreparedReviewStop {
     Refused { reason: String },
     Indeterminate { reason: String },
     ReviewerFailed { message: String },
+    Authorization(crate::tools::authorization_continuation::AuthorizationGateStop),
 }
 
 impl McpPreparedReviewStop {
@@ -27,6 +30,7 @@ impl McpPreparedReviewStop {
             Self::Refused { .. } => McpPreparedReviewOutcome::Refused,
             Self::Indeterminate { .. } => McpPreparedReviewOutcome::Indeterminate,
             Self::ReviewerFailed { .. } => McpPreparedReviewOutcome::ReviewerFailed,
+            Self::Authorization(_) => McpPreparedReviewOutcome::ReviewerFailed,
         }
     }
 
@@ -43,6 +47,7 @@ impl McpPreparedReviewStop {
             Self::ReviewerFailed { message } => format!(
                 "The configured prepared MCP tool call reviewer failed and the call was not executed: {message}"
             ),
+            Self::Authorization(stop) => stop.model_feedback(),
         };
         truncate_middle_with_token_budget(&feedback, MODEL_FEEDBACK_MAX_TOKENS).0
     }
@@ -67,10 +72,10 @@ pub(crate) async fn review_prepared_mcp_call(
     prepared_call: &PreparedMcpCall,
     metadata: &McpToolApprovalMetadata,
     approval_mode: AppToolApproval,
-) -> Result<(), McpPreparedReviewStop> {
+) -> Result<Option<ExactAuthorizationContinuationV1>, McpPreparedReviewStop> {
     let extensions = &sess.services.extensions;
     if !extensions.has_mcp_prepared_review_contributors() {
-        return Ok(());
+        return Ok(None);
     }
 
     let annotations = metadata.annotations.as_ref();
@@ -107,7 +112,9 @@ pub(crate) async fn review_prepared_mcp_call(
     };
 
     match extensions.review_prepared_mcp_call(&input).await {
-        Ok(McpPreparedReviewDecision::Continue { .. }) => Ok(()),
+        Ok(McpPreparedReviewDecision::Continue { admissibility }) => {
+            Ok(admissibility.map(|receipt| mcp_authorization_continuation(&input, receipt)))
+        }
         Ok(McpPreparedReviewDecision::Refuse { reason }) => {
             Err(McpPreparedReviewStop::Refused { reason })
         }

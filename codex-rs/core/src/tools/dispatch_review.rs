@@ -4,6 +4,8 @@ use codex_extension_api::ToolDispatchReviewDecision;
 use codex_extension_api::ToolDispatchReviewInput;
 use codex_extension_api::ToolDispatchReviewOutcome;
 use codex_extension_api::ToolDispatchReviewSource;
+use codex_external_reviewer::ExactAuthorizationContinuationV1;
+use codex_external_reviewer::generic_authorization_continuation;
 use codex_protocol::models::PermissionProfile;
 use codex_utils_string::truncate_middle_with_token_budget;
 
@@ -45,10 +47,10 @@ impl DispatchReviewStop {
 pub(crate) async fn review_tool_dispatch(
     invocation: &ToolInvocation,
     permission_profile: &PermissionProfile,
-) -> Result<(), DispatchReviewStop> {
+) -> Result<Option<ExactAuthorizationContinuationV1>, DispatchReviewStop> {
     let extensions = &invocation.session.services.extensions;
     if !extensions.has_tool_dispatch_review_contributors() {
-        return Ok(());
+        return Ok(None);
     }
     let session_id = invocation.session.session_id().to_string();
     let thread_id = invocation.session.thread_id().to_string();
@@ -101,7 +103,9 @@ pub(crate) async fn review_tool_dispatch(
     };
 
     match extensions.review_tool_dispatch(&input).await {
-        Ok(ToolDispatchReviewDecision::Continue { .. }) => Ok(()),
+        Ok(ToolDispatchReviewDecision::Continue { admissibility }) => {
+            Ok(admissibility.map(|receipt| generic_authorization_continuation(&input, receipt)))
+        }
         Ok(ToolDispatchReviewDecision::Refuse { reason }) => {
             Err(DispatchReviewStop::Refused { reason })
         }

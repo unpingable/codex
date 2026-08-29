@@ -649,7 +649,7 @@ async fn execute_verified_patch(
         &file_system_sandbox_policy,
         action,
     )?;
-    review_prepared_apply_patch(
+    let authorization_continuation = review_prepared_apply_patch(
         &tool_ctx,
         &turn_environment,
         &apply.action,
@@ -660,6 +660,11 @@ async fn execute_verified_patch(
         effective_additional_permissions.permissions_preapproved,
     )
     .await?;
+    crate::tools::authorization_continuation::replace_continuation(
+        tool_ctx.step_context.turn.extension_data.as_ref(),
+        &tool_ctx.call_id,
+        authorization_continuation,
+    );
     let changes = convert_apply_patch_to_protocol(&apply.action);
     let emitter = ToolEmitter::apply_patch_for_environment(
         changes.clone(),
