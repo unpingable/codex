@@ -79,9 +79,9 @@ protocol discrepancy. It must never become silent absence or a refusal.
 
 ### `providerAdmission/refused`
 
-Emitted only for a terminal first-sampling error before any valid
-`response.created` identity and only where a stable typed upstream mapping
-exists. It contains:
+Emitted only for a terminal sampling-request error while the turn has no
+valid `response.created` identity and only where a stable typed upstream
+mapping exists. It contains:
 
 - every request identity/provider/model/order field;
 - `responseCreated` fixed to `false`;
@@ -121,7 +121,8 @@ retry is compatible with V1 qualification.
 
 ## Error phase
 
-The owner tracks response-created state per request occurrence:
+The owner tracks response-created state per request occurrence and a monotonic
+turn-wide admitted fence:
 
 - `PRE_RESPONSE`: no valid response-created identity was observed;
 - `POST_RESPONSE`: a valid response-created identity was observed; or
@@ -133,9 +134,10 @@ positive non-admission statement. A connection or stream failure before a
 response identity is still indeterminate because provider receipt cannot be
 excluded.
 
-Once response-created is observed, no later error can authorize redispatch or
-model fallback. The response identity remains in custody even if completion is
-not observed.
+Once any response-created identity is observed for the turn, the admitted fence
+never reopens. No later sampling occurrence or error can authorize redispatch,
+parking, or model fallback. The response identity remains in custody even if
+completion is not observed.
 
 ## Bounds and compatibility
 
@@ -161,6 +163,8 @@ Tests use the repository's bounded mock Responses server only. They cover:
 - response-created missing/substituted/duplicate identity refusal;
 - exact model-at-capacity pre-response refusal;
 - post-response overload not deferrable;
+- first response-created plus later tool-continuation capacity refusal remains
+  post-admission and emits no `providerAdmission/refused`;
 - coarse and transport errors indeterminate;
 - zero internal retry and one provider request;
 - schema/TypeScript generation; and

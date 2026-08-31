@@ -1188,6 +1188,115 @@ async fn turn_start_keeps_post_created_overload_bound_to_response_identity() -> 
 }
 
 #[tokio::test]
+async fn turn_start_never_reopens_pre_admission_after_tool_continuation() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let first_response = responses::sse(vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_function_call(
+            "plan-call",
+            "update_plan",
+            &json!({
+                "plan": [{ "step": "inspect", "status": "in_progress" }]
+            })
+            .to_string(),
+        ),
+        responses::ev_completed("resp-1"),
+    ]);
+    let response_mock = responses::mount_response_sequence(
+        &server,
+        vec![
+            responses::sse_response(first_response),
+            ResponseTemplate::new(503).set_body_json(json!({
+                "error": {
+                    "code": "server_is_overloaded"
+                }
+            })),
+        ],
+    )
+    .await;
+
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path())?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            experimental_raw_events: true,
+            ..Default::default()
+        })
+        .await?;
+
+    let TurnStartResponse { turn } = mcp
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread.id.clone(),
+                input: vec![V2UserInput::Text {
+                    text: "Inspect".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    let (requests, responses_started, saw_refusal) = timeout(DEFAULT_READ_TIMEOUT, async {
+        let mut requests = Vec::new();
+        let mut responses_started = Vec::new();
+        let mut saw_refusal = false;
+        loop {
+            if let JSONRPCMessage::Notification(notification) = mcp.read_next_message().await? {
+                match notification.method.as_str() {
+                    "providerRequest/started" => requests.push(serde_json::from_value::<
+                        ProviderRequestStartedNotification,
+                    >(
+                        notification.params.expect("providerRequest/started params"),
+                    )?),
+                    "rawResponse/started" => responses_started.push(serde_json::from_value::<
+                        RawResponseStartedNotification,
+                    >(
+                        notification.params.expect("rawResponse/started params"),
+                    )?),
+                    "providerAdmission/refused" => saw_refusal = true,
+                    "turn/completed" => {
+                        return Ok::<_, anyhow::Error>((requests, responses_started, saw_refusal));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await??;
+
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].sampling_ordinal, 0);
+    assert_eq!(requests[0].request_order, 0);
+    assert_eq!(requests[1].sampling_ordinal, 1);
+    assert_eq!(requests[1].request_order, 1);
+    assert_ne!(
+        requests[0].request_occurrence_id,
+        requests[1].request_occurrence_id
+    );
+    assert_eq!(responses_started.len(), 1);
+    assert_eq!(responses_started[0].thread_id, thread.id);
+    assert_eq!(responses_started[0].turn_id, turn.id);
+    assert_eq!(
+        responses_started[0].request_occurrence_id,
+        requests[0].request_occurrence_id
+    );
+    assert_eq!(responses_started[0].response_id, "resp-1");
+    assert!(!saw_refusal);
+    assert_eq!(response_mock.requests().len(), 2);
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn turn_start_refuses_substituted_completed_response_identity() -> Result<()> {
     let methods = run_provider_admission_protocol_fixture(vec![
         responses::ev_response_created("resp-1"),
@@ -1495,7 +1604,10 @@ async fn code_mode_exec_emits_correlated_production_analytics() -> Result<()> {
                 responses::ev_custom_tool_call("exec-1", "exec", "text('analytics');"),
                 responses::ev_completed("resp-1"),
             ]),
-            responses::sse(vec![responses::ev_completed("resp-2")]),
+            responses::sse(vec![
+                responses::ev_response_created("resp-2"),
+                responses::ev_completed("resp-2"),
+            ]),
         ],
     )
     .await;
@@ -1545,7 +1657,10 @@ async fn code_mode_exec_emits_correlated_production_analytics() -> Result<()> {
             "tool": "exec",
             "origin": "resp-1",
             "subsequent": "resp-2",
-            "hasCell": true,
+            // The explicit second response.created closes the pre-admission
+            // boundary before its completion is correlated. Response identity,
+            // rather than the already-yielded code-mode cell, is retained.
+            "hasCell": false,
         })
     );
 

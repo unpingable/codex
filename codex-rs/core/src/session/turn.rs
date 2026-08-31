@@ -308,6 +308,7 @@ pub(crate) async fn run_turn(
     let mut next_step_context = Some(first_step_context);
     let mut sampling_ordinal = 0_u32;
     let mut provider_request_order = 0_u32;
+    let mut provider_execution_admitted = false;
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
@@ -403,6 +404,7 @@ pub(crate) async fn run_turn(
                 cancellation_token.child_token(),
                 current_sampling_ordinal,
                 &mut provider_request_order,
+                &mut provider_execution_admitted,
             )
             .await
         }
@@ -1393,10 +1395,14 @@ async fn maybe_emit_provider_admission_refusal(
     sess: &Session,
     turn_context: &TurnContext,
     request_occurrence: ProviderRequestOccurrence,
+    provider_execution_admitted: bool,
     response_created: bool,
     err: &CodexErr,
 ) {
-    if response_created || !matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
+    if provider_execution_admitted
+        || response_created
+        || !matches!(err.details(), CodexErrorDetails::ServerOverloaded)
+    {
         return;
     }
     let retry_after_ms = err
@@ -1443,6 +1449,7 @@ async fn run_sampling_request(
     cancellation_token: CancellationToken,
     sampling_ordinal: u32,
     provider_request_order: &mut u32,
+    provider_execution_admitted: &mut bool,
 ) -> CodexResult<(SamplingRequestResult, Vec<ResponseItem>)> {
     let turn_context = Arc::clone(&step_context.turn);
     let base_instructions = sess.get_base_instructions().await;
@@ -1511,6 +1518,7 @@ async fn run_sampling_request(
             cancellation_token.child_token(),
             &request_occurrence,
             &mut response_created_id,
+            provider_execution_admitted,
         )
         .await
         {
@@ -1542,6 +1550,7 @@ async fn run_sampling_request(
                 &sess,
                 &turn_context,
                 request_occurrence,
+                *provider_execution_admitted,
                 response_created_id.is_some(),
                 &err,
             )
@@ -1570,6 +1579,7 @@ async fn run_sampling_request(
             &sess,
             &turn_context,
             request_occurrence,
+            *provider_execution_admitted,
             response_created_id.is_some(),
             &terminal_err,
         )
@@ -2330,6 +2340,7 @@ async fn try_run_sampling_request(
     cancellation_token: CancellationToken,
     request_occurrence: &ProviderRequestOccurrence,
     response_created_id: &mut Option<String>,
+    provider_execution_admitted: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
     feedback_tags!(
@@ -2446,6 +2457,7 @@ async fn try_run_sampling_request(
                             .to_string(),
                     ));
                 }
+                *provider_execution_admitted = true;
                 sess.send_event(
                     &turn_context,
                     EventMsg::RawResponseStarted(
