@@ -1657,10 +1657,7 @@ async fn code_mode_exec_emits_correlated_production_analytics() -> Result<()> {
             "tool": "exec",
             "origin": "resp-1",
             "subsequent": "resp-2",
-            // The explicit second response.created closes the pre-admission
-            // boundary before its completion is correlated. Response identity,
-            // rather than the already-yielded code-mode cell, is retained.
-            "hasCell": false,
+            "hasCell": true,
         })
     );
 

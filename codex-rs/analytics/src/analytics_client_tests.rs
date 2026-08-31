@@ -2889,6 +2889,137 @@ fn sampling_response(
 }
 
 #[tokio::test]
+async fn code_mode_parent_event_keeps_cell_and_two_response_ids() {
+    let mut reducer = AnalyticsReducer::default();
+    let mut events = Vec::new();
+    ingest_review_prerequisites(&mut reducer, &mut events).await;
+    reducer
+        .ingest(
+            AnalyticsFact::Custom(CustomAnalyticsFact::TurnResolvedConfig(Box::new(
+                TurnResolvedConfigFact {
+                    turn_metadata: test_turn_metadata(Some("root-a")),
+                    ..sample_turn_resolved_config("thread-1", "turn-1")
+                },
+            ))),
+            &mut events,
+        )
+        .await;
+    reducer
+        .ingest(
+            AnalyticsFact::Notification(Box::new(sample_turn_started_notification(
+                "thread-1", "turn-1",
+            ))),
+            &mut events,
+        )
+        .await;
+
+    ingest_code_mode_facts(
+        &mut reducer,
+        &mut events,
+        [
+            sampling_response("turn-1", "resp-a", &["exec-1"]),
+            CodeModeToolCallFact::CellStarted {
+                thread_id: "thread-1".into(),
+                turn_id: "turn-1".into(),
+                call_id: "exec-1".into(),
+                cell_id: "cell-1".into(),
+            },
+        ],
+    )
+    .await;
+
+    let dynamic_item = |status, success, duration_ms| ThreadItem::DynamicToolCall {
+        id: "exec-1".to_string(),
+        namespace: None,
+        tool: "exec".to_string(),
+        arguments: json!({}),
+        status,
+        content_items: None,
+        success,
+        duration_ms,
+    };
+    reducer
+        .ingest(
+            AnalyticsFact::Notification(Box::new(ServerNotification::ItemStarted(
+                ItemStartedNotification {
+                    thread_id: "thread-1".to_string(),
+                    turn_id: "turn-1".to_string(),
+                    started_at_ms: 1_000,
+                    item: dynamic_item(DynamicToolCallStatus::InProgress, None, None),
+                },
+            ))),
+            &mut events,
+        )
+        .await;
+    reducer
+        .ingest(
+            AnalyticsFact::Notification(Box::new(ServerNotification::ItemCompleted(
+                ItemCompletedNotification {
+                    thread_id: "thread-1".to_string(),
+                    turn_id: "turn-1".to_string(),
+                    completed_at_ms: 1_010,
+                    item: dynamic_item(DynamicToolCallStatus::Completed, Some(true), Some(10)),
+                },
+            ))),
+            &mut events,
+        )
+        .await;
+    assert!(events.is_empty());
+
+    ingest_code_mode_facts(
+        &mut reducer,
+        &mut events,
+        [CodeModeToolCallFact::Completed {
+            thread_id: "thread-1".into(),
+            turn_id: "turn-1".into(),
+            turn_metadata: test_turn_metadata(Some("root-a")),
+            call_id: "exec-1".into(),
+            cell_id: Some("cell-1".into()),
+            tool_name: "exec".into(),
+            started_at_ms: 1_000,
+            completed_at_ms: 1_010,
+            status: CodeModeToolCallStatus::Completed,
+        }],
+    )
+    .await;
+    assert!(events.is_empty());
+
+    ingest_code_mode_facts(
+        &mut reducer,
+        &mut events,
+        [sampling_response("turn-1", "resp-b", &[])],
+    )
+    .await;
+
+    let actual = events
+        .iter()
+        .map(|event| {
+            let event = serde_json::to_value(event).expect("serialize dynamic-tool event");
+            json!({
+                "item": event["event_params"]["item_id"],
+                "cell": event["event_params"]["cell_id"],
+                "parent": event["event_params"]["parent_call_id"],
+                "origin": event["event_params"]["originating_response_id"],
+                "subsequent": event["event_params"]["subsequent_response_id"],
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        vec![
+            json!({
+                "item": "exec-1", "cell": "cell-1", "parent": null,
+                "origin": "resp-a", "subsequent": "resp-b",
+            }),
+            json!({
+                "item": "exec-1", "cell": "cell-1", "parent": null,
+                "origin": "resp-a", "subsequent": "resp-b",
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn code_mode_exec_wait_and_child_events_share_cell_and_response_ids() {
     let mut reducer = AnalyticsReducer::default();
     let mut events = Vec::new();
