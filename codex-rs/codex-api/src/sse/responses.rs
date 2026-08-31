@@ -401,8 +401,16 @@ pub fn process_responses_event(
             }
         }
         "response.created" => {
-            if event.response.is_some() {
-                return Ok(Some(ResponseEvent::Created {}));
+            if let Some(response_id) = event
+                .response
+                .as_ref()
+                .and_then(|response| response.get("id"))
+                .and_then(Value::as_str)
+                .filter(|response_id| !response_id.is_empty())
+            {
+                return Ok(Some(ResponseEvent::Created {
+                    response_id: response_id.to_string(),
+                }));
             }
         }
         "response.failed" => {
@@ -1252,7 +1260,7 @@ mod tests {
         }
 
         fn is_created(ev: &ResponseEvent) -> bool {
-            matches!(ev, ResponseEvent::Created)
+            matches!(ev, ResponseEvent::Created { .. })
         }
         fn is_output(ev: &ResponseEvent) -> bool {
             matches!(ev, ResponseEvent::OutputItemDone(_))
@@ -1279,9 +1287,21 @@ mod tests {
         let cases = vec![
             TestCase {
                 name: "created",
-                event: json!({"type": "response.created", "response": {}}),
+                event: json!({"type": "response.created", "response": {"id": "created-1"}}),
                 expect_first: is_created,
                 expected_len: 2,
+            },
+            TestCase {
+                name: "created_missing_identity",
+                event: json!({"type": "response.created", "response": {}}),
+                expect_first: is_completed,
+                expected_len: 1,
+            },
+            TestCase {
+                name: "created_empty_identity",
+                event: json!({"type": "response.created", "response": {"id": ""}}),
+                expect_first: is_completed,
+                expected_len: 1,
             },
             TestCase {
                 name: "output_item.done",
@@ -1434,7 +1454,7 @@ mod tests {
         .await;
 
         assert_eq!(events.len(), 2);
-        assert_matches!(&events[0], ResponseEvent::Created);
+        assert_matches!(&events[0], ResponseEvent::Created { .. });
         assert_matches!(
             &events[1],
             ResponseEvent::Completed {
@@ -1471,7 +1491,7 @@ mod tests {
             &events[0],
             ResponseEvent::ServerModel(model) if model == CYBER_RESTRICTED_MODEL_FOR_TESTS
         );
-        assert_matches!(&events[1], ResponseEvent::Created);
+        assert_matches!(&events[1], ResponseEvent::Created { .. });
         assert_matches!(
             &events[2],
             ResponseEvent::Completed {
@@ -1590,7 +1610,7 @@ mod tests {
         .await;
 
         assert_eq!(events.len(), 7);
-        assert_matches!(&events[0], ResponseEvent::Created);
+        assert_matches!(&events[0], ResponseEvent::Created { .. });
         assert_matches!(
             &events[1],
             ResponseEvent::SafetyBuffering(buffering)

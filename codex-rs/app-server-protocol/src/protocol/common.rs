@@ -1874,6 +1874,12 @@ server_notification_definitions! {
     ItemCompleted => "item/completed" (v2::ItemCompletedNotification),
     /// This event is internal-only. Used by Codex Cloud.
     RawResponseItemCompleted => "rawResponseItem/completed" (v2::RawResponseItemCompletedNotification),
+    /// Internal-only exact local custody for one provider request occurrence.
+    ProviderRequestStarted => "providerRequest/started" (v2::ProviderRequestStartedNotification),
+    /// Internal-only first valid upstream response-created witness.
+    RawResponseStarted => "rawResponse/started" (v2::RawResponseStartedNotification),
+    /// Internal-only typed terminal pre-response refusal.
+    ProviderAdmissionRefused => "providerAdmission/refused" (v2::ProviderAdmissionRefusedNotification),
     /// This event is internal-only. Used by clients that need exact upstream usage.
     RawResponseCompleted => "rawResponse/completed" (v2::RawResponseCompletedNotification),
     AgentMessageDelta => "item/agentMessage/delta" (v2::AgentMessageDeltaNotification),

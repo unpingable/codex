@@ -48,8 +48,12 @@ use codex_app_server_protocol::NetworkPolicyAmendment as V2NetworkPolicyAmendmen
 use codex_app_server_protocol::NetworkPolicyRuleAction as V2NetworkPolicyRuleAction;
 use codex_app_server_protocol::PermissionsRequestApprovalParams;
 use codex_app_server_protocol::PermissionsRequestApprovalResponse;
+use codex_app_server_protocol::ProviderAdmissionRefusalKind as V2ProviderAdmissionRefusalKind;
+use codex_app_server_protocol::ProviderAdmissionRefusedNotification;
+use codex_app_server_protocol::ProviderRequestStartedNotification;
 use codex_app_server_protocol::RawResponseCompletedNotification;
 use codex_app_server_protocol::RawResponseItemCompletedNotification;
+use codex_app_server_protocol::RawResponseStartedNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerNotification;
 use codex_app_server_protocol::ServerRequestPayload;
@@ -1089,6 +1093,101 @@ pub(crate) async fn apply_bespoke_event_handling(
             )
             .await;
         }
+        EventMsg::ProviderRequestStarted(event) => {
+            let thread_id = conversation_id.to_string();
+            if !provider_observation_identity_is_valid(&thread_id)
+                || !provider_observation_identity_is_valid(&event_turn_id)
+                || !provider_observation_identity_is_valid(&event.request_occurrence_id)
+                || !provider_observation_identity_is_valid(&event.provider)
+                || !provider_observation_identity_is_valid(&event.model)
+            {
+                return;
+            }
+
+            let notification = ProviderRequestStartedNotification {
+                thread_id,
+                turn_id: event_turn_id,
+                request_occurrence_id: event.request_occurrence_id,
+                sampling_ordinal: event.sampling_ordinal,
+                request_order: event.request_order,
+                provider: event.provider,
+                model: event.model,
+                started_at_ms: event.started_at_ms,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ProviderRequestStarted(notification))
+                .await;
+        }
+        EventMsg::RawResponseStarted(event) => {
+            let thread_id = conversation_id.to_string();
+            if !provider_observation_identity_is_valid(&thread_id)
+                || !provider_observation_identity_is_valid(&event_turn_id)
+                || !provider_observation_identity_is_valid(&event.request_occurrence_id)
+                || !provider_observation_identity_is_valid(&event.provider)
+                || !provider_observation_identity_is_valid(&event.model)
+                || !provider_observation_identity_is_valid(&event.response_id)
+            {
+                return;
+            }
+
+            let notification = RawResponseStartedNotification {
+                thread_id,
+                turn_id: event_turn_id,
+                request_occurrence_id: event.request_occurrence_id,
+                sampling_ordinal: event.sampling_ordinal,
+                request_order: event.request_order,
+                provider: event.provider,
+                model: event.model,
+                response_id: event.response_id,
+                observed_at_ms: event.observed_at_ms,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::RawResponseStarted(notification))
+                .await;
+        }
+        EventMsg::ProviderAdmissionRefused(event) => {
+            let thread_id = conversation_id.to_string();
+            if event.response_created
+                || event.will_retry
+                || event.codex_error_info
+                    != codex_protocol::protocol::CodexErrorInfo::ServerOverloaded
+                || !provider_observation_identity_is_valid(&thread_id)
+                || !provider_observation_identity_is_valid(&event_turn_id)
+                || !provider_observation_identity_is_valid(&event.request_occurrence_id)
+                || !provider_observation_identity_is_valid(&event.provider)
+                || !provider_observation_identity_is_valid(&event.model)
+                || event.diagnostic.chars().count() > 4096
+            {
+                return;
+            }
+
+            let refusal_kind = match event.refusal_kind {
+                codex_protocol::protocol::ProviderAdmissionRefusalKind::ModelAtCapacity => {
+                    V2ProviderAdmissionRefusalKind::ModelAtCapacity
+                }
+            };
+            let notification = ProviderAdmissionRefusedNotification {
+                thread_id,
+                turn_id: event_turn_id,
+                request_occurrence_id: event.request_occurrence_id,
+                sampling_ordinal: event.sampling_ordinal,
+                request_order: event.request_order,
+                provider: event.provider,
+                model: event.model,
+                response_created: event.response_created,
+                will_retry: event.will_retry,
+                refusal_kind,
+                codex_error_info: event.codex_error_info.into(),
+                retry_after_ms: event.retry_after_ms,
+                diagnostic: event.diagnostic,
+                observed_at_ms: event.observed_at_ms,
+            };
+            outgoing
+                .send_server_notification(ServerNotification::ProviderAdmissionRefused(
+                    notification,
+                ))
+                .await;
+        }
         EventMsg::RawResponseCompleted(raw_response_completed_event) => {
             let notification = RawResponseCompletedNotification {
                 thread_id: conversation_id.to_string(),
@@ -1477,6 +1576,11 @@ async fn maybe_emit_raw_response_item_completed(
     outgoing
         .send_server_notification(ServerNotification::RawResponseItemCompleted(notification))
         .await;
+}
+
+fn provider_observation_identity_is_valid(value: &str) -> bool {
+    let length = value.chars().count();
+    (1..=512).contains(&length)
 }
 
 async fn find_and_remove_turn_summary(

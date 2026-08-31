@@ -2,7 +2,8 @@
 
 Campaign: HOLDING-PATTERN
 
-Status: contract freeze; implementation not yet qualified
+Status: owner implementation checkpoint; deterministic qualification and
+independent audit pending
 
 ## Exact base selection
 
@@ -22,18 +23,19 @@ at entry is `codex-cli 0.147.0`, while TUNNEL-FINCH qualified a different
 `codex-cli 0.150.1` executable. Any campaign build receives a fresh version,
 digest, source-head, and deterministic qualification record.
 
-## Current protocol finding
+## Predecessor protocol finding
 
 Current behavior cannot prove provider admission:
 
 1. `turn/start` returns after `start_or_steer_turn` accepts local input.
 2. `TurnStarted` is emitted before `run_turn` and provider sampling.
-3. the Responses SSE parser maps `response.created` to
-   `ResponseEvent::Created` without retaining the response ID;
-4. the core consumes `ResponseEvent::Created` as a no-op; and
-5. App Server exposes only `rawResponse/completed` with a response ID.
+3. the predecessor Responses SSE parser mapped `response.created` without
+   retaining the response ID;
+4. the predecessor core consumed `ResponseEvent::Created` as a no-op; and
+5. the predecessor App Server exposed only `rawResponse/completed` with a
+   response ID.
 
-Accordingly, local thread, turn, request, process, connection, status, and exit
+Accordingly, under the predecessor contract, local thread, turn, request, process, connection, status, and exit
 facts are not provider admission. The current protocol's pre-completion
 disposition is indeterminate.
 
@@ -43,7 +45,7 @@ The correction is additive App Server v2 API.
 
 ### `providerRequest/started`
 
-Emitted immediately before the first sampling provider request:
+Emitted immediately before each sampling provider request occurrence:
 
 - `threadId`;
 - `turnId`;
@@ -52,7 +54,7 @@ Emitted immediately before the first sampling provider request:
 - `requestOrder`;
 - `provider`;
 - `model`; and
-- `startedAt` as Unix seconds.
+- `startedAtMs` as Unix milliseconds.
 
 This notification is local request custody only. It does not prove provider
 receipt or execution.
@@ -64,11 +66,11 @@ a nonempty exact response ID:
 
 - every field from `providerRequest/started`;
 - `responseId`; and
-- `observedAt` as Unix seconds.
+- `observedAtMs` as Unix milliseconds.
 
 It is ordered after the matching request-started record. The exact tuple
 `provider + model + threadId + turnId + requestOccurrenceId +
-samplingOrdinal + responseId` is the positive provider-execution step
+samplingOrdinal + requestOrder + responseId` is the positive provider-execution step
 identity. The first such identity for a local turn is the provider execution
 admission boundary.
 
@@ -84,12 +86,11 @@ exists. It contains:
 - every request identity/provider/model/order field;
 - `responseCreated` fixed to `false`;
 - `willRetry` fixed to `false`;
-- `admissionPhase` fixed to `preResponse`;
 - typed `refusalKind`;
-- typed `codexErrorInfo`;
-- nullable `retryAfter` Unix seconds;
-- bounded diagnostic `message`; and
-- `observedAt` Unix seconds.
+- `codexErrorInfo` fixed to `serverOverloaded`;
+- nullable `retryAfterMs` in milliseconds;
+- bounded `diagnostic`; and
+- `observedAtMs` as Unix milliseconds.
 
 V1 recognizes only
 `CodexErrorInfo::ServerOverloaded -> refusalKind=modelAtCapacity`.
@@ -102,18 +103,21 @@ an authentication stop and every other pre-admission case as indeterminate.
 
 ## Request and retry law
 
-`requestOccurrenceId` identifies one actual initial sampling request, not a
-turn or work attempt. `samplingOrdinal=0` is the first sampling step.
-Subsequent model calls inside an admitted turn have increasing ordinals and
-are execution steps, not new dispatches.
+`requestOccurrenceId` identifies one actual sampling request occurrence, not
+a turn or work attempt. `samplingOrdinal=0` is the first sampling step.
+Subsequent model calls inside an admitted turn have increasing ordinals.
+`requestOrder` increases for every request occurrence across the turn,
+including a stream retry. Those are execution steps, not new dispatches.
 
 The HOLDING qualification configuration fixes internal request retries to
 zero. The mock provider must observe exactly one request for one dispatch.
 App Server capability/executable custody records the zero-retry setting.
 
-If internal retries are enabled in a future contract, every actual request and
-retry receives a fresh request-occurrence identity and ordered notification.
-No hidden retry is compatible with this V1 contract.
+The owner-visible stream retry loop assigns every retry a fresh occurrence ID
+and request order. Lower-level request retries are fixed to zero in the
+qualification profile. A consumer may admit this V1 surface only when the
+exact executable/profile custody proves that zero-retry setting. No hidden
+retry is compatible with V1 qualification.
 
 ## Error phase
 
@@ -135,10 +139,12 @@ not observed.
 
 ## Bounds and compatibility
 
-All new notification structures are closed. Identifiers are nonempty and at
-most 512 Unicode code points. Diagnostic text is at most 4,096 Unicode code
-points. Sampling ordinals and request order use bounded unsigned integers.
-Provider and model are exact protocol values, not aliases.
+All new notification structures are closed. Thread, turn, request occurrence,
+provider, model, and response identifiers are nonempty and at most 512 Unicode
+code points. Diagnostic text is at most 4,096 Unicode code points. Sampling
+ordinals and request order use bounded unsigned integers. Provider and model
+are exact protocol values, not aliases. Runtime admission, generated JSON
+Schema, and TypeScript literal types enforce the same surface.
 
 The generated JSON Schema and TypeScript bindings are updated. Existing v2
 requests and notifications are unchanged. Existing clients may ignore the new

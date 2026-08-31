@@ -36,7 +36,11 @@ use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::JSONRPCMessage;
 use codex_app_server_protocol::PatchApplyStatus;
 use codex_app_server_protocol::PatchChangeKind;
+use codex_app_server_protocol::ProviderAdmissionRefusalKind;
+use codex_app_server_protocol::ProviderAdmissionRefusedNotification;
+use codex_app_server_protocol::ProviderRequestStartedNotification;
 use codex_app_server_protocol::RawResponseCompletedNotification;
+use codex_app_server_protocol::RawResponseStartedNotification;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ServerRequest;
 use codex_app_server_protocol::ServerRequestResolvedNotification;
@@ -799,6 +803,58 @@ async fn turn_start_sends_service_tier_id_to_model_request() -> Result<()> {
     Ok(())
 }
 
+async fn run_provider_admission_protocol_fixture(body: Vec<Value>) -> Result<Vec<String>> {
+    let server = responses::start_mock_server().await;
+    let response_mock = responses::mount_sse_once(&server, responses::sse(body)).await;
+
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path())?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            experimental_raw_events: true,
+            ..Default::default()
+        })
+        .await?;
+
+    let _: TurnStartResponse = mcp
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread.id,
+                input: vec![V2UserInput::Text {
+                    text: "Hello".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    let methods = timeout(DEFAULT_READ_TIMEOUT, async {
+        let mut methods = Vec::new();
+        loop {
+            if let JSONRPCMessage::Notification(notification) = mcp.read_next_message().await? {
+                let complete = notification.method == "turn/completed";
+                methods.push(notification.method);
+                if complete {
+                    return Ok::<Vec<String>, anyhow::Error>(methods);
+                }
+            }
+        }
+    })
+    .await??;
+
+    assert_eq!(response_mock.requests().len(), 1);
+    Ok(methods)
+}
+
 #[tokio::test]
 async fn turn_start_emits_raw_response_completed_with_upstream_usage() -> Result<()> {
     let server = responses::start_mock_server().await;
@@ -851,6 +907,61 @@ async fn turn_start_emits_raw_response_completed_with_upstream_usage() -> Result
         })
         .await?;
 
+    let request_started = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("providerRequest/started"),
+    )
+    .await??;
+    let request_started: codex_app_server_protocol::ServerNotification =
+        request_started.try_into()?;
+    let codex_app_server_protocol::ServerNotification::ProviderRequestStarted(request_started) =
+        request_started
+    else {
+        anyhow::bail!("expected providerRequest/started notification");
+    };
+    assert!(request_started.started_at_ms > 0);
+    assert_eq!(
+        request_started,
+        ProviderRequestStartedNotification {
+            thread_id: thread.id.clone(),
+            turn_id: turn.id.clone(),
+            request_occurrence_id: request_started.request_occurrence_id.clone(),
+            sampling_ordinal: 0,
+            request_order: 0,
+            provider: "mock_provider".to_string(),
+            model: "mock-model".to_string(),
+            started_at_ms: request_started.started_at_ms,
+        }
+    );
+
+    let response_started = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("rawResponse/started"),
+    )
+    .await??;
+    let response_started: codex_app_server_protocol::ServerNotification =
+        response_started.try_into()?;
+    let codex_app_server_protocol::ServerNotification::RawResponseStarted(response_started) =
+        response_started
+    else {
+        anyhow::bail!("expected rawResponse/started notification");
+    };
+    assert!(response_started.observed_at_ms >= request_started.started_at_ms);
+    assert_eq!(
+        response_started,
+        RawResponseStartedNotification {
+            thread_id: thread.id.clone(),
+            turn_id: turn.id.clone(),
+            request_occurrence_id: request_started.request_occurrence_id.clone(),
+            sampling_ordinal: request_started.sampling_ordinal,
+            request_order: request_started.request_order,
+            provider: request_started.provider.clone(),
+            model: request_started.model.clone(),
+            response_id: "resp-1".to_string(),
+            observed_at_ms: response_started.observed_at_ms,
+        }
+    );
+
     let notification = timeout(
         DEFAULT_READ_TIMEOUT,
         mcp.read_stream_until_notification_message("rawResponse/completed"),
@@ -878,6 +989,271 @@ async fn turn_start_emits_raw_response_completed_with_upstream_usage() -> Result
                 reasoning_output_tokens: 3,
             }),
         }
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_emits_typed_terminal_capacity_refusal_before_response_created() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let response_mock = responses::mount_response_once(
+        &server,
+        ResponseTemplate::new(503).set_body_json(json!({
+            "error": {
+                "code": "server_is_overloaded"
+            }
+        })),
+    )
+    .await;
+
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path())?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            experimental_raw_events: true,
+            ..Default::default()
+        })
+        .await?;
+
+    let TurnStartResponse { turn } = mcp
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread.id.clone(),
+                input: vec![V2UserInput::Text {
+                    text: "Hello".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    let request_started = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("providerRequest/started"),
+    )
+    .await??;
+    let request_started: codex_app_server_protocol::ServerNotification =
+        request_started.try_into()?;
+    let codex_app_server_protocol::ServerNotification::ProviderRequestStarted(request_started) =
+        request_started
+    else {
+        anyhow::bail!("expected providerRequest/started notification");
+    };
+
+    let refused = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("providerAdmission/refused"),
+    )
+    .await??;
+    let refused: codex_app_server_protocol::ServerNotification = refused.try_into()?;
+    let codex_app_server_protocol::ServerNotification::ProviderAdmissionRefused(refused) = refused
+    else {
+        anyhow::bail!("expected providerAdmission/refused notification");
+    };
+    assert!(refused.observed_at_ms >= request_started.started_at_ms);
+    assert_eq!(
+        refused,
+        ProviderAdmissionRefusedNotification {
+            thread_id: thread.id,
+            turn_id: turn.id,
+            request_occurrence_id: request_started.request_occurrence_id,
+            sampling_ordinal: 0,
+            request_order: 0,
+            provider: "mock_provider".to_string(),
+            model: "mock-model".to_string(),
+            response_created: false,
+            will_retry: false,
+            refusal_kind: ProviderAdmissionRefusalKind::ModelAtCapacity,
+            codex_error_info: codex_app_server_protocol::CodexErrorInfo::ServerOverloaded,
+            retry_after_ms: None,
+            diagnostic: "Selected model is at capacity. Please try a different model.".to_string(),
+            observed_at_ms: refused.observed_at_ms,
+        }
+    );
+    assert_eq!(response_mock.requests().len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_keeps_coarse_pre_created_provider_failure_indeterminate() -> Result<()> {
+    let server = responses::start_mock_server().await;
+    let response_mock = responses::mount_response_once(
+        &server,
+        ResponseTemplate::new(500).set_body_json(json!({
+            "error": {
+                "code": "unclassified_provider_failure"
+            }
+        })),
+    )
+    .await;
+
+    let codex_home = TempDir::new()?;
+    MockResponsesConfig::new(&server.uri()).write(codex_home.path())?;
+    write_models_cache(codex_home.path())?;
+
+    let mut mcp = TestAppServer::builder()
+        .with_codex_home(codex_home.path())
+        .build_initialized()
+        .await?;
+
+    let ThreadStartResponse { thread, .. } = mcp
+        .start_thread(ThreadStartParams {
+            experimental_raw_events: true,
+            ..Default::default()
+        })
+        .await?;
+
+    let _: TurnStartResponse = mcp
+        .request(|request_id| ClientRequest::TurnStart {
+            request_id,
+            params: TurnStartParams {
+                thread_id: thread.id,
+                input: vec![V2UserInput::Text {
+                    text: "Hello".to_string(),
+                    text_elements: Vec::new(),
+                }],
+                ..Default::default()
+            },
+        })
+        .await?;
+
+    let methods = timeout(DEFAULT_READ_TIMEOUT, async {
+        let mut methods = Vec::new();
+        loop {
+            if let JSONRPCMessage::Notification(notification) = mcp.read_next_message().await? {
+                let complete = notification.method == "turn/completed";
+                methods.push(notification.method);
+                if complete {
+                    return Ok::<Vec<String>, anyhow::Error>(methods);
+                }
+            }
+        }
+    })
+    .await??;
+
+    assert!(
+        methods
+            .iter()
+            .any(|method| method == "providerRequest/started")
+    );
+    assert!(!methods.iter().any(|method| method == "rawResponse/started"));
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
+    );
+    assert_eq!(response_mock.requests().len(), 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_keeps_post_created_overload_bound_to_response_identity() -> Result<()> {
+    let methods = run_provider_admission_protocol_fixture(vec![
+        responses::ev_response_created("resp-1"),
+        json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp-1",
+                "error": { "code": "server_is_overloaded" }
+            }
+        }),
+    ])
+    .await?;
+
+    assert!(
+        methods
+            .iter()
+            .any(|method| method == "providerRequest/started")
+    );
+    assert!(methods.iter().any(|method| method == "rawResponse/started"));
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_refuses_substituted_completed_response_identity() -> Result<()> {
+    let methods = run_provider_admission_protocol_fixture(vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_completed("resp-2"),
+    ])
+    .await?;
+
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "rawResponse/started")
+            .count(),
+        1
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "rawResponse/completed")
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_refuses_duplicate_response_created_identity() -> Result<()> {
+    let methods = run_provider_admission_protocol_fixture(vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_response_created("resp-2"),
+    ])
+    .await?;
+
+    assert_eq!(
+        methods
+            .iter()
+            .filter(|method| method.as_str() == "rawResponse/started")
+            .count(),
+        1
+    );
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_keeps_pre_created_stream_close_indeterminate() -> Result<()> {
+    let methods = run_provider_admission_protocol_fixture(Vec::new()).await?;
+
+    assert!(
+        methods
+            .iter()
+            .any(|method| method == "providerRequest/started")
+    );
+    assert!(!methods.iter().any(|method| method == "rawResponse/started"));
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
     );
 
     Ok(())
