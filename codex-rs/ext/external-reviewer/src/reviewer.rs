@@ -273,7 +273,6 @@ impl<C: Sync> ApplyPatchPreparedReviewContributor for ExternalReviewer<C> {
     }
 }
 
-
 fn occurrence(
     session_id: &str,
     thread_id: &str,

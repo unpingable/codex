@@ -213,7 +213,9 @@ fn three_valued_logic_holds() {
         )
         .decision
     };
-    use EvalDecisionV1::{Continue as T, Indeterminate as U, Refuse as F};
+    use EvalDecisionV1::Continue as T;
+    use EvalDecisionV1::Indeterminate as U;
+    use EvalDecisionV1::Refuse as F;
     // NOT UNKNOWN = UNKNOWN.
     assert_eq!(
         case(PredicateV1::Not {

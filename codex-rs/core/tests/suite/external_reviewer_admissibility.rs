@@ -1098,24 +1098,39 @@ async fn prepared_patch_fresh_true_evidence_continues() -> Result<()> {
 /// Adapts real NQ receipt fixtures into an evidence set exactly as the
 /// configured `nq_receipts_file` producer does at thread start.
 fn nq_fixture_manifest() -> Value {
-    let path = codex_utils_cargo_bin::find_resource!("tests/fixtures/nq/modern-producer.json").unwrap();
+    let path =
+        codex_utils_cargo_bin::find_resource!("tests/fixtures/nq/modern-producer.json").unwrap();
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
-fn nq_subject() -> String { nq_fixture_manifest()["subject_identity"].as_str().unwrap().to_owned() }
+fn nq_subject() -> String {
+    nq_fixture_manifest()["subject_identity"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
 fn nq_evidence(receipt_names: &[&str]) -> EvidenceSetV1 {
-    let executions: Vec<String> = receipt_names.iter().map(|name| {
-        let resource = format!("tests/fixtures/nq/{name}.json");
-        let path = codex_utils_cargo_bin::find_resource!(resource).unwrap();
-        fs::read_to_string(path).unwrap()
-    }).collect();
+    let executions: Vec<String> = receipt_names
+        .iter()
+        .map(|name| {
+            let resource = format!("tests/fixtures/nq/{name}.json");
+            let path = codex_utils_cargo_bin::find_resource!(resource).unwrap();
+            fs::read_to_string(path).unwrap()
+        })
+        .collect();
     let manifest = nq_fixture_manifest();
     let pin = manifest["executable_sha256"].as_str().unwrap().to_owned();
     let verifier = codex_external_reviewer::NqVerifier {
-        executable: std::env::var_os("NQ_NG_REPLAYER").expect("explicit NQ-ng fixture replayer required").into(),
-        executable_sha256: pin.clone(), producer_sha256: pin,
+        executable: std::env::var_os("NQ_NG_REPLAYER")
+            .expect("explicit NQ-ng fixture replayer required")
+            .into(),
+        executable_sha256: pin.clone(),
+        producer_sha256: pin,
     };
-    NqReceiptsFileV1::from_json(&json!({"schema": NQ_RECEIPTS_SCHEMA_V1, "executions": executions}).to_string())
-        .and_then(|file| file.into_evidence_set(&verifier)).expect("modern NQ fixtures must replay and adapt")
+    NqReceiptsFileV1::from_json(
+        &json!({"schema": NQ_RECEIPTS_SCHEMA_V1, "executions": executions}).to_string(),
+    )
+    .and_then(|file| file.into_evidence_set(&verifier))
+    .expect("modern NQ fixtures must replay and adapt")
 }
 
 /// Evidence requirement pinned to the NQ-ng repository-state qualifier: only
@@ -1232,8 +1247,14 @@ async fn generic_profile_nq_qualified_true_continues() -> Result<()> {
     assert_eq!(used.fact_id, "nq.repository_clean_in_scope");
     let receipt_id = used.receipt_id.as_deref().expect("receipt identity");
     assert!(receipt_id.starts_with("sha256:"), "{receipt_id}");
-    assert_eq!(used.qualifier_id.as_deref(), Some("nq.repository_state.git_status.v1"));
-    assert_eq!(used.qualifier_revision.as_deref(), nq_fixture_manifest()["evaluator_source"].as_str());
+    assert_eq!(
+        used.qualifier_id.as_deref(),
+        Some("nq.repository_state.git_status.v1")
+    );
+    assert_eq!(
+        used.qualifier_revision.as_deref(),
+        nq_fixture_manifest()["evaluator_source"].as_str()
+    );
     assert_eq!(
         lock(&recorder.finishes).as_slice(),
         [ToolCallOutcome::Completed { success: true }]

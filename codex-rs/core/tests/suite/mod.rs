@@ -70,6 +70,8 @@ mod exec_policy;
 #[cfg(not(target_os = "windows"))]
 mod extension_sandbox;
 mod external_auth;
+mod external_reviewer;
+mod external_reviewer_admissibility;
 mod fork_thread;
 mod git_enrichment;
 mod guardian_mcp_elicitation;
@@ -184,5 +186,3 @@ mod window_headers;
 mod windows_sandbox;
 mod workspace_roots;
 mod worktree_trust;
-mod external_reviewer;
-mod external_reviewer_admissibility;
