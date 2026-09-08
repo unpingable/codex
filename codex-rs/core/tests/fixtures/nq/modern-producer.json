@@ -1,14 +1,14 @@
 {
   "schema": "codex.nq-ng.fixture-producer.v1",
-  "executable_sha256": "sha256:ae0a0acd1a2d6f8fc3482bb430b76231881e1b1300f1cf0496ba308a9909e805",
-  "evaluator_source": "sha256:112ea5fa703d9733a7c422697ad781efba143bef413d88e0d8e2f84cbe392c6c",
-  "subject_identity": "sha256:b1b32b9f5be0e8b01589014122c2313b46f4dff51a9fbcaaf7455cdd1de37248",
-  "observed_at": "2026-09-08T21:22:36.443440966Z",
+  "executable_sha256": "sha256:258781404402c00c79b93ede5666a5de54ec702f30b62e1b9f47aa33f28518a7",
+  "evaluator_source": "sha256:eca8aa78847c773780a3ed044d24b0d47541ee793e6a1eb18c027db37f8c6b46",
+  "subject_identity": "sha256:370b58a7afbba9fb6a9f90886b70270d9580cd3705d49a7af3d0b21c8fc2383f",
+  "observed_at": "2026-09-08T21:33:57.102910511Z",
   "artifacts": {
-    "receipt_repo_clean_needs_more_evidence": "sha256:d4b694e9377ac755c75fb2e610276bddf3319d0330a54ed962c926d54e9fdadc",
-    "receipt_repo_clean_verified": "sha256:18766f00c710379729618214c979c1750a00bae233896a9d44a1108280cbcdc6",
-    "receipt_repo_clean_not_verified": "sha256:a699d7db6667d36432a4f6e70eeee4e5a8a82d69c11ba8a96f97c1272c4c6e48",
-    "receipt_repo_clean_other_subject": "sha256:c0f44ac6c6bf674986653a54511e5d07ed2cfcbee771bd41cd9d1f6b854aa677",
-    "receipt_repo_clean_verified_stale": "sha256:18766f00c710379729618214c979c1750a00bae233896a9d44a1108280cbcdc6"
+    "receipt_repo_clean_needs_more_evidence": "sha256:54574f0490ebcc3d6edd1e79d3249a08d0777b17e16db0c1c12607adabb2e93c",
+    "receipt_repo_clean_verified": "sha256:3835ef51e581b4c725cced972fc77f5b9269e824d490568536d8fbf7adc64af8",
+    "receipt_repo_clean_not_verified": "sha256:b4791140789b0d0e7db34bfec86c391f27afabdf49b9d09a1943743cfda206a9",
+    "receipt_repo_clean_other_subject": "sha256:1681ae38771013cef7702bb9fcb7a6886ea72f2809587042d7417df5235ac1c2",
+    "receipt_repo_clean_verified_stale": "sha256:3835ef51e581b4c725cced972fc77f5b9269e824d490568536d8fbf7adc64af8"
   }
 }
