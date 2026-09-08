@@ -18,11 +18,6 @@ use codex_extension_api::ApplyPatchPreparedUpdateMode;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
-use codex_extension_api::McpPreparedReviewContributor;
-use codex_extension_api::McpPreparedReviewDecision;
-use codex_extension_api::McpPreparedReviewError;
-use codex_extension_api::McpPreparedReviewFuture;
-use codex_extension_api::McpPreparedReviewInput;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadStartInput;
 use codex_extension_api::ToolDispatchReviewContributor;
@@ -39,11 +34,9 @@ use crate::client::ReviewTransportError;
 use crate::client::ReviewVerdict;
 use crate::protocol::EnvironmentStateV1;
 use crate::protocol::GenericToolProposalV1;
-use crate::protocol::McpToolAnnotationsV1;
 use crate::protocol::PatchApprovalRequirementV1;
 use crate::protocol::PatchUpdateModeV1;
 use crate::protocol::PreparedApplyPatchV1;
-use crate::protocol::PreparedMcpCallV1;
 use crate::protocol::PreparedPatchChangeV1;
 use crate::protocol::ReviewAction;
 use crate::protocol::ReviewEnvironmentV1;
@@ -280,56 +273,6 @@ impl<C: Sync> ApplyPatchPreparedReviewContributor for ExternalReviewer<C> {
     }
 }
 
-impl<C: Sync> McpPreparedReviewContributor for ExternalReviewer<C> {
-    fn review<'a>(&'a self, input: &'a McpPreparedReviewInput<'a>) -> McpPreparedReviewFuture<'a> {
-        Box::pin(async move {
-            let occurrence = occurrence(
-                input.session_id,
-                input.thread_id,
-                input.turn_id,
-                input.call_id,
-                ReviewStage::PreparedMcpCall,
-            );
-            let action = ReviewAction::PreparedMcpCall(PreparedMcpCallV1 {
-                tool_name: input.tool_name.to_string(),
-                approval_mode: input.approval_mode,
-                permission_profile: serde_json::to_value(input.permission_profile)
-                    .unwrap_or(serde_json::Value::Null),
-                server: input.action.server.to_string(),
-                tool: input.action.tool.to_string(),
-                server_origin: input.action.server_origin.map(ToString::to_string),
-                environment_id: input.action.environment_id.to_string(),
-                connector_id: input.action.connector_id.map(ToString::to_string),
-                connector_name: input.action.connector_name.map(ToString::to_string),
-                connected_account_email: input
-                    .action
-                    .connected_account_email
-                    .map(ToString::to_string),
-                plugin_id: input.action.plugin_id.map(ToString::to_string),
-                annotations: McpToolAnnotationsV1 {
-                    read_only_hint: input.action.annotations.read_only_hint,
-                    destructive_hint: input.action.annotations.destructive_hint,
-                    open_world_hint: input.action.annotations.open_world_hint,
-                },
-                arguments: input.action.arguments.cloned(),
-                openai_file_params: input.action.openai_file_params.cloned(),
-            });
-            match self.review(input.thread_store, occurrence, action).await {
-                Ok(ReviewVerdict::Continue) => Ok(McpPreparedReviewDecision::Continue),
-                Ok(ReviewVerdict::Refuse { reason }) => {
-                    Ok(McpPreparedReviewDecision::Refuse { reason })
-                }
-                Ok(ReviewVerdict::Indeterminate { reason }) => {
-                    Ok(McpPreparedReviewDecision::Indeterminate { reason })
-                }
-                Err(error) => Err(McpPreparedReviewError::new(format!(
-                    "external reviewer transport failed: {}",
-                    error.message()
-                ))),
-            }
-        })
-    }
-}
 
 fn occurrence(
     session_id: &str,
@@ -362,6 +305,5 @@ pub fn install<C: Sync + 'static>(
     });
     registry.thread_lifecycle_contributor(reviewer.clone());
     registry.tool_dispatch_review_contributor(reviewer.clone());
-    registry.apply_patch_prepared_review_contributor(reviewer.clone());
-    registry.mcp_prepared_review_contributor(reviewer);
+    registry.apply_patch_prepared_review_contributor(reviewer);
 }

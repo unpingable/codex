@@ -1,0 +1,270 @@
+async fn submit_mcp_turn(test: &TestCodex, approval_policy: AskForApproval) -> Result<()> {
+    let session_model = test.session_configured.model.clone();
+    let (sandbox_policy, permission_profile) =
+        turn_permission_fields(PermissionProfile::Disabled, test.cwd.path());
+    test.codex
+        .start_or_steer_turn(
+            TurnInputRequest::user_input(vec![UserInput::Text {
+                text: "call the calendar tool".to_string(),
+                text_elements: Vec::new(),
+            }])
+            .with_thread_settings(ThreadSettingsOverrides {
+                environments: Some(local_selections(test.config.cwd.clone())),
+                approval_policy: Some(approval_policy),
+                sandbox_policy: Some(sandbox_policy),
+                permission_profile,
+                collaboration_mode: Some(CollaborationMode {
+                    mode: ModeKind::Default,
+                    settings: Settings {
+                        model: session_model,
+                        reasoning_effort: None,
+                        developer_instructions: None,
+                    },
+                }),
+                ..Default::default()
+            }),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn mount_calendar_call(server: &MockServer, call_id: &str, arguments: &Value) {
+    mount_sse_sequence(
+        server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call_with_namespace(
+                    call_id,
+                    SEARCH_CALENDAR_NAMESPACE,
+                    SEARCH_CALENDAR_CREATE_TOOL,
+                    &serde_json::to_string(arguments).expect("arguments should serialize"),
+                ),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+}
+
+async fn wait_for_mcp_approval_request(
+    test: &TestCodex,
+    call_id: &str,
+) -> codex_protocol::approvals::ElicitationRequestEvent {
+    let EventMsg::ElicitationRequest(request) = wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ElicitationRequest(_))
+    })
+    .await
+    else {
+        unreachable!("event guard guarantees ElicitationRequest");
+    };
+    assert_eq!(
+        request.id,
+        codex_protocol::mcp::RequestId::String(format!("{MCP_APPROVAL_QUESTION_PREFIX}_{call_id}")),
+        "approval request should target this MCP tool call"
+    );
+    request
+}
+
+async fn wait_turn_complete(test: &TestCodex) {
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_continue_preserves_approval_and_transports_reviewed_action() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let apps_server = AppsTestServer::mount(&server).await?;
+    let call_id = "external-mcp-approval";
+    let arguments = json!({
+        "title": "Lunch",
+        "starts_at": "2026-03-10T12:00:00Z",
+    });
+    mount_calendar_call(&server, call_id, &arguments).await;
+    let daemon = start_daemon(Vec::new(), DaemonBehavior::Continue).await?;
+    let recorder = Arc::new(FinishRecorder::default());
+    let extensions = build_extensions(daemon.socket_path.clone(), REVIEW_TIMEOUT, recorder.clone());
+    let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+        .with_extensions(extensions)
+        .with_config(|config| set_calendar_approval_mode(config, AppToolApproval::Prompt))
+        .build(&server)
+        .await?;
+
+    submit_mcp_turn(&test, AskForApproval::OnRequest).await?;
+
+    let approval = wait_for_mcp_approval_request(&test, call_id).await;
+    assert!(
+        recorded_apps_tool_calls(&server).await.is_empty(),
+        "no MCP transport may occur before native approval"
+    );
+    let received = lock(&daemon.daemon.received()).clone();
+    assert_eq!(
+        received
+            .iter()
+            .map(|request| request.occurrence.stage)
+            .collect::<Vec<_>>(),
+        vec![
+            ReviewStage::GenericToolProposal,
+            ReviewStage::PreparedMcpCall
+        ]
+    );
+    let ReviewAction::PreparedMcpCall(action) = &received[1].action else {
+        panic!("prepared stage must carry the prepared MCP call");
+    };
+    assert_eq!(action.server, "codex_apps");
+    assert_eq!(action.tool, "calendar_create_event");
+    assert_eq!(
+        action.arguments.as_ref(),
+        Some(&arguments),
+        "external reviewer must see the effective prepared arguments"
+    );
+
+    test.codex
+        .submit(Op::ResolveElicitation {
+            server_name: approval.server_name,
+            request_id: approval.id,
+            decision: codex_protocol::protocol::ElicitationAction::Accept,
+            content: None,
+            meta: None,
+        })
+        .await?;
+    wait_turn_complete(&test).await;
+
+    let transported = recorded_apps_tool_call_by_call_id(&server, call_id).await;
+    assert_eq!(
+        transported.pointer("/params/arguments"),
+        Some(&arguments),
+        "the transported action must equal the externally reviewed action"
+    );
+    assert!(
+        lock(&recorder.finishes)
+            .iter()
+            .any(|outcome| matches!(outcome, ToolCallOutcome::Completed { success: true })),
+        "approved call should complete successfully"
+    );
+    daemon.handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_prepared_terminal_outcomes_block_before_approval_and_transport() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    for (behavior, outcome) in [
+        (
+            DaemonBehavior::Indeterminate {
+                reason: "calendar evidence is unresolved".to_string(),
+            },
+            McpPreparedReviewOutcome::Indeterminate,
+        ),
+        (
+            DaemonBehavior::Disconnect,
+            McpPreparedReviewOutcome::ReviewerFailed,
+        ),
+    ] {
+        let server = responses::start_mock_server().await;
+        let apps_server = AppsTestServer::mount(&server).await?;
+        let call_id = "external-mcp-stopped";
+        mount_calendar_call(
+            &server,
+            call_id,
+            &json!({"title": "Lunch", "starts_at": "t"}),
+        )
+        .await;
+        let daemon = start_daemon(
+            vec![DaemonRule {
+                stage: Some(ReviewStage::PreparedMcpCall),
+                tool_name_contains: None,
+                behavior,
+            }],
+            DaemonBehavior::Continue,
+        )
+        .await?;
+        let recorder = Arc::new(FinishRecorder::default());
+        let extensions =
+            build_extensions(daemon.socket_path.clone(), REVIEW_TIMEOUT, recorder.clone());
+        let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
+            .with_extensions(extensions)
+            .with_config(|config| set_calendar_approval_mode(config, AppToolApproval::Prompt))
+            .build(&server)
+            .await?;
+
+        submit_mcp_turn(&test, AskForApproval::OnRequest).await?;
+        wait_turn_complete(&test).await;
+
+        assert!(
+            recorded_apps_tool_calls(&server).await.is_empty(),
+            "a terminal prepared decision must stop before MCP transport"
+        );
+        let finishes = lock(&recorder.finishes);
+        assert!(
+            finishes.iter().any(|finish| matches!(
+                finish,
+                ToolCallOutcome::McpPreparedReviewStopped { outcome: o } if *o == outcome
+            )),
+            "expected McpPreparedReviewStopped({outcome:?}), got {finishes:?}"
+        );
+        assert!(
+            finishes
+                .iter()
+                .all(|finish| !matches!(finish, ToolCallOutcome::Completed { .. })),
+            "stopped call must not complete"
+        );
+        daemon.handle.abort();
+    }
+    Ok(())
+}
+
+/// Observational only: records local IPC round-trip latency for representative
+/// review requests. Not a benchmark; guards against pathological regressions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_review_round_trip_latency_is_bounded() -> Result<()> {
+    let daemon = start_daemon(Vec::new(), DaemonBehavior::Continue).await?;
+    let client = ExternalReviewerClient::new(ExternalReviewerConfig {
+        socket_path: daemon.socket_path.clone(),
+        timeout: REVIEW_TIMEOUT,
+        evidence: None,
+        evidence_error: None,
+    });
+    let occurrence = |stage| codex_external_reviewer::ReviewOccurrence {
+        session_id: "session".to_string(),
+        thread_id: "thread".to_string(),
+        turn_id: "turn".to_string(),
+        call_id: "call".to_string(),
+        stage,
+    };
+    let action =
+        ReviewAction::GenericToolProposal(codex_external_reviewer::GenericToolProposalV1 {
+            tool_name: "exec_command".to_string(),
+            source: codex_external_reviewer::ToolCallSourceV1::Direct,
+            payload: ToolPayloadV1::Function {
+                arguments: json!({"cmd": "true"}).to_string(),
+            },
+            permission_profile: json!(null),
+            environments: Vec::new(),
+        });
+
+    let iterations = 50;
+    let started = Instant::now();
+    for _ in 0..iterations {
+        client
+            .review(occurrence(ReviewStage::GenericToolProposal), action.clone())
+            .await?;
+    }
+    let mean = started.elapsed() / iterations;
+    eprintln!("external review round trip mean over {iterations} iterations: {mean:?}");
+    assert!(
+        mean < Duration::from_millis(250),
+        "local IPC review round trip should be far below human turn latency: {mean:?}"
+    );
+    daemon.handle.abort();
+    Ok(())
+}

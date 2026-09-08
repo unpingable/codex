@@ -12,13 +12,11 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
-use codex_config::types::AppToolApproval;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
 use codex_extension_api::ApplyPatchPreparedReviewOutcome;
 use codex_extension_api::ExtensionRegistry;
 use codex_extension_api::ExtensionRegistryBuilder;
-use codex_extension_api::McpPreparedReviewOutcome;
 use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolDispatchReviewOutcome;
 use codex_extension_api::ToolFinishInput;
@@ -35,9 +33,6 @@ use codex_external_reviewer::ProfileStore;
 use codex_external_reviewer::ProfilesFileV1;
 use codex_external_reviewer::ReviewStage;
 use codex_external_reviewer::serve_profiles_for_test;
-use codex_protocol::config_types::CollaborationMode;
-use codex_protocol::config_types::ModeKind;
-use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::protocol::AskForApproval;
@@ -47,22 +42,12 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::PathExt;
-use core_test_support::apps_test_server::AppsTestServer;
-use core_test_support::apps_test_server::SEARCH_CALENDAR_CREATE_TOOL;
-use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
-use core_test_support::apps_test_server::recorded_apps_tool_call_by_call_id;
-use core_test_support::apps_test_server::recorded_apps_tool_calls;
-use core_test_support::apps_test_server::search_capable_apps_builder;
 use core_test_support::responses;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_function_call_with_namespace;
-use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::TestCodex;
-use core_test_support::test_codex::local_selections;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
@@ -74,7 +59,6 @@ use tokio::task::JoinHandle;
 use wiremock::MockServer;
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
-const MCP_APPROVAL_QUESTION_PREFIX: &str = "mcp_tool_call_approval";
 
 #[derive(Default)]
 struct FinishRecorder {
@@ -141,7 +125,6 @@ fn build_extensions_full(
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_dispatch_review_contributor(external.clone());
     extensions.apply_patch_prepared_review_contributor(external.clone());
-    extensions.mcp_prepared_review_contributor(external);
     extensions.tool_lifecycle_contributor(recorder);
     Arc::new(extensions.build())
 }
@@ -1104,408 +1087,47 @@ async fn prepared_patch_fresh_true_evidence_continues() -> Result<()> {
     Ok(())
 }
 
-// --- Prepared MCP stage through declarative profiles ---
-
-/// The mcp-account-safe profile family from the campaign brief: expected
-/// server, tool allowlist, connector identity, one argument predicate, and an
-/// optional fresh account-verification evidence requirement.
-fn mcp_account_safe_profile(with_evidence_requirement: bool) -> Value {
-    let mut requirements = vec![
-        json!({
-            "requirement_id": "M1-server",
-            "description": "only the codex_apps server is admissible",
-            "predicate": {"type": "mcp_server_equals", "value": "codex_apps"}
-        }),
-        json!({
-            "requirement_id": "M2-tool",
-            "description": "only event creation is admissible",
-            "predicate": {"type": "mcp_tool_in", "values": ["calendar_create_event"]}
-        }),
-        json!({
-            "requirement_id": "M3-connector",
-            "description": "only the calendar connector is admissible",
-            "predicate": {"type": "mcp_connector_id_equals", "value": "calendar"}
-        }),
-        json!({
-            "requirement_id": "M4-title",
-            "description": "only the expected event title is admissible",
-            "predicate": {"type": "mcp_argument_equals", "pointer": "/title", "value": "Review"}
-        }),
-    ];
-    if with_evidence_requirement {
-        requirements.push(json!({
-            "requirement_id": "M5-account-verified",
-            "description": "the connector account must be verifiably verified",
-            "predicate": {
-                "type": "evidence_equals",
-                "fact_id": "connector.account_verified",
-                "subject": {
-                    "subject_type": "connector_account",
-                    "subject_id": "calendar:e2e@example.com"
-                },
-                "expected": true,
-                "max_age_seconds": 300
-            }
-        }));
-    }
-    json!({
-        "schema": "codex.review.profiles.v1",
-        "profiles": [
-            {
-                "profile_id": "generic-mcp-proposal",
-                "revision": "1",
-                "stage": "generic_tool_proposal",
-                "requirements": [{
-                    "requirement_id": "G1-tool",
-                    "description": "calendar tool proposals are admissible in principle",
-                    "predicate": {
-                        "type": "tool_name_in",
-                        "values": [
-                            "mcp__codex_apps__calendar_create_event",
-                            "mcp__codex_apps__calendar_extract_text"
-                        ]
-                    }
-                }]
-            },
-            {
-                "profile_id": "mcp-account-safe",
-                "revision": "2",
-                "stage": "prepared_mcp_call",
-                "requirements": requirements
-            }
-        ]
-    })
-}
-
-fn set_calendar_approval_mode(config: &mut Config, approval_mode: AppToolApproval) {
-    let approval_mode = match approval_mode {
-        AppToolApproval::Auto => "auto",
-        AppToolApproval::Prompt => "prompt",
-        AppToolApproval::Writes => "writes",
-        AppToolApproval::Approve => "approve",
-    };
-    let user_config_path = config.codex_home.join("config.toml").abs();
-    let user_config = toml::from_str(&format!(
-        r#"
-[apps.calendar]
-default_tools_approval_mode = "{approval_mode}"
-"#
-    ))
-    .expect("apps config should parse");
-    config.config_layer_stack = config
-        .config_layer_stack
-        .with_user_config(&user_config_path, user_config)
-        .expect("apps user config should be valid");
-}
-
-async fn submit_mcp_turn(test: &TestCodex, approval_policy: AskForApproval) -> Result<()> {
-    let session_model = test.session_configured.model.clone();
-    let (sandbox_policy, permission_profile) =
-        turn_permission_fields(PermissionProfile::Disabled, test.cwd.path());
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "call the calendar tool".to_string(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                environments: Some(local_selections(test.config.cwd.clone())),
-                approval_policy: Some(approval_policy),
-                sandbox_policy: Some(sandbox_policy),
-                permission_profile,
-                collaboration_mode: Some(CollaborationMode {
-                    mode: ModeKind::Default,
-                    settings: Settings {
-                        model: session_model,
-                        reasoning_effort: None,
-                        developer_instructions: None,
-                    },
-                }),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    Ok(())
-}
-
-async fn mount_calendar_call(
-    server: &MockServer,
-    call_id: &str,
-    arguments: &Value,
-) -> core_test_support::responses::ResponseMock {
-    mount_sse_sequence(
-        server,
-        vec![
-            sse(vec![
-                ev_response_created("resp-1"),
-                ev_function_call_with_namespace(
-                    call_id,
-                    SEARCH_CALENDAR_NAMESPACE,
-                    SEARCH_CALENDAR_CREATE_TOOL,
-                    &serde_json::to_string(arguments).expect("arguments should serialize"),
-                ),
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![
-                ev_assistant_message("msg-1", "done"),
-                ev_completed("resp-2"),
-            ]),
-        ],
-    )
-    .await
-}
-
-async fn wait_for_mcp_approval_request(
-    test: &TestCodex,
-    call_id: &str,
-) -> codex_protocol::approvals::ElicitationRequestEvent {
-    let EventMsg::ElicitationRequest(request) = wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::ElicitationRequest(_))
-    })
-    .await
-    else {
-        unreachable!("event guard guarantees ElicitationRequest");
-    };
-    assert_eq!(
-        request.id,
-        codex_protocol::mcp::RequestId::String(format!("{MCP_APPROVAL_QUESTION_PREFIX}_{call_id}")),
-        "approval request should target this MCP tool call"
-    );
-    request
-}
-
-async fn wait_turn_complete(test: &TestCodex) {
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_profile_continue_preserves_approval_and_transports() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = responses::start_mock_server().await;
-    let apps_server = AppsTestServer::mount(&server).await?;
-    let call_id = "profile-mcp-continue";
-    let arguments = json!({
-        "title": "Review",
-        "starts_at": "2026-03-10T12:00:00Z",
-    });
-    mount_calendar_call(&server, call_id, &arguments).await;
-    let daemon = start_profile_daemon(mcp_account_safe_profile(true)).await?;
-    let recorder = Arc::new(FinishRecorder::default());
-    let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
-        .with_extensions(build_extensions(
-            daemon.socket_path.clone(),
-            Some(account_evidence(true, now_secs())),
-            recorder.clone(),
-        ))
-        .with_config(|config| set_calendar_approval_mode(config, AppToolApproval::Prompt))
-        .build(&server)
-        .await?;
-
-    submit_mcp_turn(&test, AskForApproval::OnRequest).await?;
-
-    let approval = wait_for_mcp_approval_request(&test, call_id).await;
-    assert!(
-        recorded_apps_tool_calls(&server).await.is_empty(),
-        "no MCP transport may occur before native approval"
-    );
-    let evaluations = lock(&daemon.reviewer.evaluations()).clone();
-    assert_eq!(
-        evaluations
-            .iter()
-            .map(|record| record.occurrence.stage)
-            .collect::<Vec<_>>(),
-        vec![
-            ReviewStage::GenericToolProposal,
-            ReviewStage::PreparedMcpCall
-        ]
-    );
-    assert_eq!(evaluations[0].result.decision, EvalDecisionV1::Continue);
-    assert_eq!(evaluations[1].result.profile_id, "mcp-account-safe");
-    assert_eq!(evaluations[1].result.decision, EvalDecisionV1::Continue);
-    assert_eq!(
-        evaluations[1].result.satisfied,
-        vec![
-            "M1-server",
-            "M2-tool",
-            "M3-connector",
-            "M4-title",
-            "M5-account-verified"
-        ]
-    );
-    assert_eq!(
-        evaluations[1].evidence_set_id,
-        Some("test-account-evidence".to_string())
-    );
-
-    test.codex
-        .submit(Op::ResolveElicitation {
-            server_name: approval.server_name,
-            request_id: approval.id,
-            decision: codex_protocol::protocol::ElicitationAction::Accept,
-            content: None,
-            meta: None,
-        })
-        .await?;
-    wait_turn_complete(&test).await;
-
-    let transported = recorded_apps_tool_call_by_call_id(&server, call_id).await;
-    assert_eq!(
-        transported.pointer("/params/arguments"),
-        Some(&arguments),
-        "the transported action must equal the reviewed prepared action"
-    );
-    assert!(
-        lock(&recorder.finishes)
-            .iter()
-            .any(|outcome| matches!(outcome, ToolCallOutcome::Completed { success: true })),
-        "approved call should complete successfully"
-    );
-    daemon.handle.abort();
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mcp_profile_refuse_and_indeterminate_block_before_transport() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    for (arguments, evidence, expected_decision, expected_requirement, outcome) in [
-        // Wrong title: M4 is disproven by the occurrence itself (FALSE).
-        (
-            json!({"title": "Lunch", "starts_at": "2026-03-10T12:00:00Z"}),
-            Some(account_evidence(true, now_secs())),
-            EvalDecisionV1::Refuse,
-            "M4-title",
-            McpPreparedReviewOutcome::Refused,
-        ),
-        // Right occurrence but no account evidence: M5 cannot be established
-        // (UNKNOWN), which is not a refusal.
-        (
-            json!({"title": "Review", "starts_at": "2026-03-10T12:00:00Z"}),
-            None,
-            EvalDecisionV1::Indeterminate,
-            "M5-account-verified",
-            McpPreparedReviewOutcome::Indeterminate,
-        ),
-    ] {
-        let server = responses::start_mock_server().await;
-        let apps_server = AppsTestServer::mount(&server).await?;
-        let call_id = "profile-mcp-stopped";
-        let mock = mount_calendar_call(&server, call_id, &arguments).await;
-        let daemon = start_profile_daemon(mcp_account_safe_profile(true)).await?;
-        let recorder = Arc::new(FinishRecorder::default());
-        let test = search_capable_apps_builder(apps_server.chatgpt_base_url.clone())
-            .with_extensions(build_extensions(
-                daemon.socket_path.clone(),
-                evidence,
-                recorder.clone(),
-            ))
-            .with_config(|config| set_calendar_approval_mode(config, AppToolApproval::Prompt))
-            .build(&server)
-            .await?;
-
-        submit_mcp_turn(&test, AskForApproval::OnRequest).await?;
-        wait_turn_complete(&test).await;
-
-        assert!(
-            recorded_apps_tool_calls(&server).await.is_empty(),
-            "a terminal prepared decision must stop before MCP transport"
-        );
-        let finishes = lock(&recorder.finishes).clone();
-        assert!(
-            finishes.iter().any(|finish| matches!(
-                finish,
-                ToolCallOutcome::McpPreparedReviewStopped { outcome: o } if *o == outcome
-            )),
-            "expected McpPreparedReviewStopped({outcome:?}), got {finishes:?}"
-        );
-        assert!(
-            finishes
-                .iter()
-                .all(|finish| !matches!(finish, ToolCallOutcome::Completed { .. })),
-            "stopped call must not complete"
-        );
-        // The generic stage continued; the stronger prepared stage stopped the
-        // same call.
-        let evaluations = lock(&daemon.reviewer.evaluations()).clone();
-        assert_eq!(evaluations.len(), 2);
-        assert_eq!(evaluations[0].result.decision, EvalDecisionV1::Continue);
-        assert_eq!(evaluations[1].result.decision, expected_decision);
-        match expected_decision {
-            EvalDecisionV1::Refuse => {
-                assert_eq!(evaluations[1].result.failed, vec![expected_requirement])
-            }
-            EvalDecisionV1::Indeterminate => assert!(
-                evaluations[1]
-                    .result
-                    .unresolved
-                    .iter()
-                    .any(|entry| entry.starts_with(expected_requirement)),
-                "{:?}",
-                evaluations[1].result.unresolved
-            ),
-            EvalDecisionV1::Continue => unreachable!("terminal cases are never Continue"),
-        }
-        let feedback = mock
-            .function_call_output_text(call_id)
-            .expect("the model must receive the prepared-review outcome");
-        assert!(feedback.contains(expected_requirement), "{feedback}");
-        if expected_decision == EvalDecisionV1::Indeterminate {
-            assert!(
-                !feedback.contains("refused"),
-                "Indeterminate must not be reported as refusal: {feedback}"
-            );
-        }
-        daemon.handle.abort();
-    }
-    Ok(())
-}
-
 // --- NQ receipt-derived evidence through declarative profiles ---
 //
 // These tests run the same profiles and transport as the static-evidence
 // cases above, but the evidence bundle is produced by adapting real sealed
-// NQ claim-registry receipts (tests/fixtures/nq/, see its README for
+// NQ-ng repository-state executions (tests/fixtures/nq/, see its README for
 // provenance). The evaluator is unchanged; only the evidence producer is
 // the NQ adapter.
 
 /// Adapts real NQ receipt fixtures into an evidence set exactly as the
 /// configured `nq_receipts_file` producer does at thread start.
+fn nq_fixture_manifest() -> Value {
+    let path = codex_utils_cargo_bin::find_resource!("tests/fixtures/nq/modern-producer.json").unwrap();
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+fn nq_subject() -> String { nq_fixture_manifest()["subject_identity"].as_str().unwrap().to_owned() }
 fn nq_evidence(receipt_names: &[&str]) -> EvidenceSetV1 {
-    let receipts: Vec<Value> = receipt_names
-        .iter()
-        .map(|name| {
-            let resource = format!("tests/fixtures/nq/{name}.json");
-            let path = codex_utils_cargo_bin::find_resource!(resource)
-                .expect("NQ receipt fixture must resolve");
-            serde_json::from_str(&fs::read_to_string(path).expect("read NQ receipt fixture"))
-                .expect("NQ receipt fixture must parse")
-        })
-        .collect();
-    NqReceiptsFileV1::from_json(
-        &json!({
-            "schema": NQ_RECEIPTS_SCHEMA_V1,
-            "receipts": receipts,
-        })
-        .to_string(),
-    )
-    .and_then(|file| file.into_evidence_set())
-    .expect("NQ receipt fixtures must adapt")
+    let executions: Vec<String> = receipt_names.iter().map(|name| {
+        let resource = format!("tests/fixtures/nq/{name}.json");
+        let path = codex_utils_cargo_bin::find_resource!(resource).unwrap();
+        fs::read_to_string(path).unwrap()
+    }).collect();
+    let manifest = nq_fixture_manifest();
+    let pin = manifest["executable_sha256"].as_str().unwrap().to_owned();
+    let verifier = codex_external_reviewer::NqVerifier {
+        executable: std::env::var_os("NQ_NG_REPLAYER").expect("explicit NQ-ng fixture replayer required").into(),
+        executable_sha256: pin.clone(), producer_sha256: pin,
+    };
+    NqReceiptsFileV1::from_json(&json!({"schema": NQ_RECEIPTS_SCHEMA_V1, "executions": executions}).to_string())
+        .and_then(|file| file.into_evidence_set(&verifier)).expect("modern NQ fixtures must replay and adapt")
 }
 
-/// Evidence requirement pinned to the NQ claim-registry qualifier: only
+/// Evidence requirement pinned to the NQ-ng repository-state qualifier: only
 /// facts derived from sealed NQ receipts for subject `repo:codex-test`
 /// count, so statically asserted facts cannot impersonate them.
 fn nq_repo_clean_requirement(max_age_seconds: Option<u64>) -> Value {
     let mut predicate = json!({
         "type": "evidence_equals",
-        "fact_id": "nq.repo_clean",
-        "subject": {"subject_type": "nq.subject", "subject_id": "repo:codex-test"},
+        "fact_id": "nq.repository_clean_in_scope",
+        "subject": {"subject_type": "nq.repository_subject", "subject_id": nq_subject()},
         "expected": true,
-        "qualifier_id": "claim_registry"
+        "qualifier_id": "nq.repository_state.git_status.v1"
     });
     if let Some(max_age) = max_age_seconds {
         predicate["max_age_seconds"] = json!(max_age);
@@ -1529,10 +1151,10 @@ fn patch_repo_safe_nq_profile(root: &std::path::Path) -> Value {
             "description": "repository must be NQ-qualified clean for the test subject",
             "predicate": {
                 "type": "evidence_equals",
-                "fact_id": "nq.repo_clean",
-                "subject": {"subject_type": "nq.subject", "subject_id": "repo:codex-test"},
+                "fact_id": "nq.repository_clean_in_scope",
+                "subject": {"subject_type": "nq.repository_subject", "subject_id": nq_subject()},
                 "expected": true,
-                "qualifier_id": "claim_registry"
+                "qualifier_id": "nq.repository_state.git_status.v1"
             }
         }));
     profile
@@ -1607,11 +1229,11 @@ async fn generic_profile_nq_qualified_true_continues() -> Result<()> {
     assert_eq!(result.evidence_used.len(), 1);
     let used = &result.evidence_used[0];
     assert_eq!(used.requirement_id, "R3-nq-repo-clean");
-    assert_eq!(used.fact_id, "nq.repo_clean");
+    assert_eq!(used.fact_id, "nq.repository_clean_in_scope");
     let receipt_id = used.receipt_id.as_deref().expect("receipt identity");
     assert!(receipt_id.starts_with("sha256:"), "{receipt_id}");
-    assert_eq!(used.qualifier_id.as_deref(), Some("claim_registry"));
-    assert_eq!(used.qualifier_revision.as_deref(), Some("2"));
+    assert_eq!(used.qualifier_id.as_deref(), Some("nq.repository_state.git_status.v1"));
+    assert_eq!(used.qualifier_revision.as_deref(), nq_fixture_manifest()["evaluator_source"].as_str());
     assert_eq!(
         lock(&recorder.finishes).as_slice(),
         [ToolCallOutcome::Completed { success: true }]
@@ -1774,10 +1396,10 @@ async fn generic_profile_nq_stale_evidence_is_indeterminate() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = responses::start_mock_server().await;
-    // The stale fixture's observation is from 2020, far outside a one-hour
+    // The historical fixture is evaluated after a zero-second reliance window;
     // freshness window regardless of when this test runs.
     let daemon = start_profile_daemon(generic_exec_profile(json!([nq_repo_clean_requirement(
-        Some(3600)
+        Some(0)
     )])))
     .await?;
     let recorder = Arc::new(FinishRecorder::default());

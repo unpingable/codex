@@ -2777,6 +2777,7 @@ dependencies = [
  "codex-execpolicy",
  "codex-extension-api",
  "codex-extension-items",
+ "codex-external-reviewer",
  "codex-features",
  "codex-feedback",
  "codex-file-system",
@@ -3185,6 +3186,29 @@ dependencies = [
  "tokio",
  "toml 0.9.11+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "codex-external-reviewer"
+version = "0.0.0"
+dependencies = [
+ "codex-config",
+ "codex-extension-api",
+ "codex-protocol",
+ "codex-tools",
+ "codex-utils-cargo-bin",
+ "codex-utils-path-uri",
+ "libc",
+ "pretty_assertions",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

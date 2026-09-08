@@ -1,34 +1,30 @@
-# NQ receipt fixtures (canonical)
+# NQ-ng repository-state fixtures
 
-These receipts are real, sealed `nq.receipt.v1` artifacts produced by the
-authoritative NQ `nq-monitor verify` CLI (NQ classic repository,
-`crates/nq-core` claim registry, evaluator binding `claim_registry` version
-2) from the `witness_*.json` packets committed alongside them. They are not
-hand-written mock-ups; every `content_hash` is NQ's own JCS-sealed receipt
-identity.
+These active receipt-named files now contain exact canonical
+`nq.repository_state.execution.v1` artifacts, not classic receipts.
+`modern-producer.json` records the producing executable/source identity,
+subject and exact artifact digests. Both crate and core fixture copies are
+regenerated together.
 
-Regeneration (from this directory, with an `nq-monitor` binary built from
-the NQ classic repository):
+From the repository root:
 
 ```sh
-NQ=/path/to/nq-monitor
-$NQ verify --claim repo_clean --subject repo:codex-test \
-    --witness witness_git_status_clean.json \
-    --receipt receipt_repo_clean_verified.json --format json
-$NQ verify --claim repo_clean --subject repo:codex-test \
-    --witness witness_git_status_dirty.json \
-    --receipt receipt_repo_clean_not_verified.json --format json
-$NQ verify --claim repo_clean --subject repo:codex-test \
-    --witness witness_git_status_clean_stale.json \
-    --receipt receipt_repo_clean_verified_stale.json --format json
-$NQ verify --claim repo_clean --subject repo:other \
-    --witness witness_git_status_clean_other_subject.json \
-    --receipt receipt_repo_clean_other_subject.json --format json
-# No applicable witness for the requested subject -> needs_more_evidence:
-$NQ verify --claim repo_clean --subject repo:codex-test \
-    --witness witness_git_status_clean_other_subject.json \
-    --receipt receipt_repo_clean_needs_more_evidence.json --format json
+python3 qualification/classic-retirement/generate_modern_fixtures.py --nq /absolute/pinned/nq --sha256 sha256:EXACT_ACCEPTED_BINARY_DIGEST
+NQ_NG_REPLAYER=/absolute/pinned/nq just test -p codex-external-reviewer
 ```
 
-The `codex-core` end-to-end suite consumes byte-identical mirrors under
-`codex-rs/core/tests/fixtures/nq/`; re-mirror after any regeneration.
+The replayer path is explicit and its digest must match the separately admitted
+fixture manifest. There is no executable discovery or fallback. Successful
+replay checks canonical bytes, subject, source identity and disposition in NQ.
+Codex does not reevaluate Git testimony. Input provenance still requires trusted
+local custody; hashes are not signatures.
+
+Clean covers Git's tracked/untracked status response, excludes ignored data,
+refuses submodules and index suppression flags, and implies no future worktree
+stability. The stale-named fixture is the same historical observation evaluated
+after expiry by a consuming policy; timestamps are not edited to manufacture age.
+
+Historical `witness_*.json` files, where present, are preserved as comparison
+artifacts and explicit unsupported-input rejection specimens only. They are not
+generators or inputs to modern qualification. Original receipt hashes and
+primary source bytes remain preserved by CANDIDATE_ADMISSION evidence.

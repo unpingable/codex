@@ -46,6 +46,7 @@ pub use evidence::SubjectV1;
 pub use nq_adapter::NQ_RECEIPT_SCHEMA_V1;
 pub use nq_adapter::NQ_RECEIPTS_SCHEMA_V1;
 pub use nq_adapter::NqReceiptsFileV1;
+pub use nq_adapter::NqVerifier;
 pub use nq_adapter::adapt_nq_receipts;
 pub use profile::AdmissibilityProfileV1;
 pub use profile::PredicateV1;
