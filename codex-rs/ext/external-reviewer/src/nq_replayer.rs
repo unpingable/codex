@@ -5,10 +5,12 @@ use crate::evidence::EvidenceError;
 use sha2::Digest;
 use sha2::Sha256;
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -24,8 +26,13 @@ impl PinnedReplayer {
             ));
         }
         let mut bytes = Vec::new();
-        File::open(path)
-            .map_err(fail)?
+        let source = OpenOptions::new().read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path).map_err(fail)?;
+        let metadata = source.metadata().map_err(fail)?;
+        if !metadata.is_file() || metadata.len() > 512 * 1024 * 1024 {
+            return Err(EvidenceError::new("NQ replayer must be a bounded regular file".into()));
+        }
+        source
             .take(512 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .map_err(fail)?;
