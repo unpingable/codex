@@ -18,6 +18,7 @@ mod evaluator;
 mod evidence;
 mod framing;
 mod nq_adapter;
+mod nq_replayer;
 mod profile;
 mod profile_daemon;
 mod protocol;

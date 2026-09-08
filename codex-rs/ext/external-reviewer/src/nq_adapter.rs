@@ -46,14 +46,12 @@ impl NqReceiptsFileV1 {
 }
 impl NqVerifier {
     fn replay(&self, artifact: &str) -> Result<serde_json::Value, EvidenceError> {
-        if !self.executable.is_absolute() { return Err(error("NQ replayer must be explicitly absolute")); }
-        let executable = std::fs::read(&self.executable).map_err(|e| error(format!("NQ replayer unavailable: {e}")))?;
-        if sha(&executable) != self.executable_sha256 { return Err(error("NQ replayer executable pin mismatch")); }
+        let executable = crate::nq_replayer::PinnedReplayer::snapshot(&self.executable, &self.executable_sha256)?;
         let mut input = tempfile::NamedTempFile::new().map_err(|e| error(e.to_string()))?;
         input.write_all(artifact.as_bytes()).map_err(|e| error(e.to_string()))?;
         let output = tempfile::tempfile().map_err(|e| error(e.to_string()))?;
         let mut reader = output.try_clone().map_err(|e| error(e.to_string()))?;
-        let mut child = Command::new(&self.executable).args(["repository-state", "replay", "--artifact"])
+        let mut child = Command::new(executable.path()).args(["repository-state", "replay", "--artifact"])
             .arg(input.path()).arg("--producer-sha256").arg(&self.producer_sha256)
             .env_clear().env("PATH", "/usr/bin:/bin").stdin(Stdio::null())
             .stdout(Stdio::from(output)).stderr(Stdio::null()).spawn().map_err(|e| error(format!("NQ replayer unavailable: {e}")))?;
@@ -69,7 +67,7 @@ impl NqVerifier {
         }
         reader.rewind().map_err(|e| error(e.to_string()))?;
         let mut bytes = Vec::new(); reader.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| error(e.to_string()))?;
-        if bytes.len() as u64 > MAX_BYTES || sha(&std::fs::read(&self.executable).map_err(|e| error(e.to_string()))?) != self.executable_sha256 { return Err(error("NQ output/executable identity changed")); }
+        if bytes.len() as u64 > MAX_BYTES { return Err(error("NQ output exceeded bound")); }
         let reopened: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| error(e.to_string()))?;
         let input: serde_json::Value = serde_json::from_str(artifact).map_err(|e| error(e.to_string()))?;
         if input != reopened || reopened["schema"] != NQ_RECEIPT_SCHEMA_V1 { return Err(error("NQ replay output differs from input")); }
