@@ -1,0 +1,12 @@
+{
+  "schema": "nq.witness.v1",
+  "witness_type": "git_status",
+  "subject": "repo:codex-test",
+  "access_path": "git status --porcelain",
+  "observed_at": "2020-01-01T00:00:00Z",
+  "generated_at": "2020-01-01T00:00:01Z",
+  "observations": [
+    {"type": "git_status_porcelain", "porcelain": ""}
+  ],
+  "coverage_limits": ["working_tree_only"]
+}
