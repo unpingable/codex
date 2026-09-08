@@ -384,12 +384,28 @@ fn evidence_fresh_true_continues_and_false_refuses() {
 
 #[test]
 fn no_expiry_permits_old_history_but_never_future_testimony() {
-    let profile = profile(ReviewStage::PreparedApplyPatch, vec![window_requirement(None)]);
-    let action = patch_action(vec![PreparedPatchChangeV1::Add { path: "/repo/x".into(), content: "x\n".into() }]);
+    let profile = profile(
+        ReviewStage::PreparedApplyPatch,
+        vec![window_requirement(None)],
+    );
+    let action = patch_action(vec![PreparedPatchChangeV1::Add {
+        path: "/repo/x".into(),
+        content: "x\n".into(),
+    }]);
     let old = evidence_set(vec![bool_fact("workspace.review_window_open", true, 0)]);
-    assert_eq!(evaluate(&profile, &action, Some(&old), NOW).decision, EvalDecisionV1::Continue);
-    let future = evidence_set(vec![bool_fact("workspace.review_window_open", true, NOW + 1)]);
-    assert_eq!(evaluate(&profile, &action, Some(&future), NOW).decision, EvalDecisionV1::Indeterminate);
+    assert_eq!(
+        evaluate(&profile, &action, Some(&old), NOW).decision,
+        EvalDecisionV1::Continue
+    );
+    let future = evidence_set(vec![bool_fact(
+        "workspace.review_window_open",
+        true,
+        NOW + 1,
+    )]);
+    assert_eq!(
+        evaluate(&profile, &action, Some(&future), NOW).decision,
+        EvalDecisionV1::Indeterminate
+    );
 }
 
 #[test]

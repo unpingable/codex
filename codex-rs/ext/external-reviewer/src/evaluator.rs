@@ -450,7 +450,9 @@ fn eval_evidence_equals(
         .iter()
         .copied()
         .filter(|item| {
-            if evaluation_time < item.observed_at { return false; }
+            if evaluation_time < item.observed_at {
+                return false;
+            }
             let Some(max_age) = max_age_seconds else {
                 return true;
             };

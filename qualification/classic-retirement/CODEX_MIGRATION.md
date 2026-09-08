@@ -1,5 +1,10 @@
 # Codex classic retirement: active contract dependency
 
+> Historical prerequisite inventory, preserved rather than rewritten. The
+> missing contract and registered candidate have since been implemented; see
+> [IMPLEMENTATION_RETURN.md](IMPLEMENTATION_RETURN.md) for current source,
+> tests, review corrections, scope and remaining independent/integration gates.
+
 2026-09-08. Owner: Codex retirement lane; integration owner: Constellation main
 loop. Status: **BLOCKED ON PRECISE NQ-ng SEMANTIC CONTRACT**, not indefinite
 deferral, implementation acceptance, deployment evidence, or an M2 reopening.

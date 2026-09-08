@@ -26,11 +26,16 @@ impl PinnedReplayer {
             ));
         }
         let mut bytes = Vec::new();
-        let source = OpenOptions::new().read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path).map_err(fail)?;
+        let source = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(fail)?;
         let metadata = source.metadata().map_err(fail)?;
         if !metadata.is_file() || metadata.len() > 512 * 1024 * 1024 {
-            return Err(EvidenceError::new("NQ replayer must be a bounded regular file".into()));
+            return Err(EvidenceError::new(
+                "NQ replayer must be a bounded regular file".into(),
+            ));
         }
         source
             .take(512 * 1024 * 1024 + 1)
