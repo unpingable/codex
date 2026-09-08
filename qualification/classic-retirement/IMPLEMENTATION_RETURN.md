@@ -22,8 +22,8 @@ or deployed**. Root owns shared NQ integration and final downstream pins.
   remain separate; no new claim of prepared execution-state stability is made.
 
 `generate_modern_fixtures.py` regenerates both fixture copies using only an
-explicit modern binary and SHA pin. Current fixture producer is NQ1eba27e,
-binarysha256:6acfbf3358b38bcc01a9202d4b11bbb509ba93f8d661c727e355f81c902f3dd3.
+explicit modern binary and SHA pin. Current fixture producer is NQ18da8c5,
+binarysha256:1f649e86f381420b88d6261ee0b65aab11692bde52da2dcbd2d167f3fc1e3bd9.
 Any integrated NQ source/semantic change requires its own artifact regeneration,
 pins and witnesses. No source/deployment state is inferred from branch names.
 
@@ -31,6 +31,18 @@ pins and witnesses. No source/deployment state is inferred from branch names.
 
 Evidence directory: `/data/git/.campaign-artifacts/classic-retirement-full-20260908`.
 Owner-run corrected qualification:
+
+The following run007/run004 results describe the earlier 1eba27e producer,
+not current acceptance. Independent re-review reproduced a copied-index stat
+cache false-clean result. The replacement18da8c5 reconstructs a private status
+index from captured staged entries without inherited stat cache; original
+suppression evidence remains refusal-bearing. A deterministic matching-cache
+filter case now covers the missed condition. Run008 passed repository unit1,
+profile3 and realGit2. Downstream run005 regenerates both copies from the exact
+new producer and re-exercises registered consumer boundaries; its durable log
+is codex-index-rebuild-005.log. Independent exact-head acceptance remains separate.
+Run005 observed results: reviewer75/75 and selected core25/25 passed;
+3734 unrelated core tests were excluded by the declared expression filter.
 
 - repository-tests-007: PASS one copied-index control, three profile cases,
   two real Git cases. Configured filter invocation marker remained absent and
