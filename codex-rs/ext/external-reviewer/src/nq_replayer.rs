@@ -12,11 +12,11 @@ pub(crate) struct PinnedReplayer { file: File }
 impl PinnedReplayer {
     pub(crate) fn snapshot(path: &Path, expected: &str) -> Result<Self, EvidenceError> {
         let fail = |e: std::io::Error| EvidenceError::new(format!("NQ replayer snapshot: {e}"));
-        if !path.is_absolute() { return Err(EvidenceError::new("NQ replayer must be explicitly absolute")); }
+        if !path.is_absolute() { return Err(EvidenceError::new("NQ replayer must be explicitly absolute".into())); }
         let mut bytes = Vec::new();
         File::open(path).map_err(fail)?.take(512 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(fail)?;
         if bytes.len() > 512 * 1024 * 1024 || !bytes.starts_with(b"\x7fELF") || format!("sha256:{:x}", Sha256::digest(&bytes)) != expected {
-            return Err(EvidenceError::new("NQ replayer must be an exact bounded pinned ELF"));
+            return Err(EvidenceError::new("NQ replayer must be an exact bounded pinned ELF".into()));
         }
         #[cfg(target_os = "linux")]
         {
@@ -33,7 +33,7 @@ impl PinnedReplayer {
             Ok(Self { file })
         }
         #[cfg(not(target_os = "linux"))]
-        { Err(EvidenceError::new("NQ executable snapshot is currently qualified for Linux only")) }
+        { Err(EvidenceError::new("NQ executable snapshot is currently qualified for Linux only".into())) }
     }
     pub(crate) fn path(&self) -> PathBuf { format!("/proc/self/fd/{}", self.file.as_raw_fd()).into() }
 }
