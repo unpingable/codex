@@ -22,8 +22,9 @@ or deployed**. Root owns shared NQ integration and final downstream pins.
   remain separate; no new claim of prepared execution-state stability is made.
 
 `generate_modern_fixtures.py` regenerates both fixture copies using only an
-explicit modern binary and SHA pin. Current fixture producer is NQ18da8c5,
-binarysha256:1f649e86f381420b88d6261ee0b65aab11692bde52da2dcbd2d167f3fc1e3bd9.
+explicit modern binary and SHA pin. Current fixture producer is integrated NQ
+022419593b1065da7e83802d1fb6efc77362f6a1,
+binarysha256:e910f656574d3c1a437c3f69cd3f629fe79b628ea45dc80a1fd6018739c033d8.
 Any integrated NQ source/semantic change requires its own artifact regeneration,
 pins and witnesses. No source/deployment state is inferred from branch names.
 
@@ -31,6 +32,14 @@ pins and witnesses. No source/deployment state is inferred from branch names.
 
 Evidence directory: `/data/git/.campaign-artifacts/classic-retirement-full-20260908`.
 Owner-run corrected qualification:
+
+Final integrated run006 regenerated both fixture copies from the frozen runtime
+above: reviewer75/75 and selected core25/25 passed (3734 unrelated core tests
+filter-excluded). Required fmt followed these tests. Source/runtime receipts,
+exact diff and terminal records are in codex-final-integrated-006.log/.exit and
+CODEX-FINAL-INTEGRATED-006-RECOVERY.md. Root's NQ full-workspace004 independently
+reported exit0/PASS for that producer. New consumer head still requires its
+independent fixture-delta disposition; earlier acceptance is not transferred.
 
 The following run007/run004 results describe the earlier 1eba27e producer,
 not current acceptance. Independent re-review reproduced a copied-index stat
