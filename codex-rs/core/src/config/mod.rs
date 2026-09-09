@@ -27,6 +27,7 @@ use codex_config::ThreadConfigLoader;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::DEFAULT_PROJECT_DOC_MAX_BYTES;
 use codex_config::config_toml::ProjectConfig;
+use codex_config::config_toml::ProviderRetryPolicy;
 use codex_config::config_toml::RealtimeAudioConfig;
 use codex_config::config_toml::RealtimeConfig;
 use codex_config::config_toml::ThreadStoreToml;
@@ -3685,7 +3686,7 @@ impl Config {
             .clone()
             .filter(|value| !value.is_empty());
 
-        let model_providers =
+        let mut model_providers =
             merge_configured_model_providers(built_in_model_providers(openai_base_url), cfg.model_providers)
                 .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
 
@@ -3693,7 +3694,7 @@ impl Config {
             .or(cfg.model_provider)
             .unwrap_or_else(|| "openai".to_string());
         let model_provider = model_providers
-            .get(&model_provider_id)
+            .get_mut(&model_provider_id)
             .ok_or_else(|| {
                 let message = if model_provider_id == LEGACY_OLLAMA_CHAT_PROVIDER_ID {
                     OLLAMA_CHAT_PROVIDER_REMOVED_ERROR.to_string()
@@ -3701,8 +3702,12 @@ impl Config {
                     format!("Model provider `{model_provider_id}` not found")
                 };
                 std::io::Error::new(std::io::ErrorKind::NotFound, message)
-            })?
-            .clone();
+            })?;
+        if cfg.provider_retry_policy == Some(ProviderRetryPolicy::Disabled) {
+            model_provider.request_max_retries = Some(0);
+            model_provider.stream_max_retries = Some(0);
+        }
+        let model_provider = model_provider.clone();
 
         let shell_environment_policy = cfg.shell_environment_policy.into();
         let allow_login_shell = cfg.allow_login_shell.unwrap_or(true);

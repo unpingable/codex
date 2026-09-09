@@ -149,6 +149,14 @@ pub struct OrchestratorFeatureToml {
     pub enabled: Option<bool>,
 }
 
+/// Explicit provider retry restriction independent of provider identity.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderRetryPolicy {
+    /// Disable request and stream retries without replacing provider identity.
+    Disabled,
+}
+
 /// Base config deserialized from ~/.codex/config.toml.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
@@ -160,6 +168,9 @@ pub struct ConfigToml {
 
     /// Provider to use from the model_providers map.
     pub model_provider: Option<String>,
+
+    /// Explicit retry restriction for the selected provider. Omission preserves defaults.
+    pub provider_retry_policy: Option<ProviderRetryPolicy>,
 
     /// Size of the context window for the model, in tokens.
     pub model_context_window: Option<i64>,
@@ -973,6 +984,25 @@ mod tests {
 
     const WORKSPACE_ID_A: &str = "123e4567-e89b-42d3-a456-426614174000";
     const WORKSPACE_ID_B: &str = "123e4567-e89b-42d3-a456-426614174001";
+
+    #[test]
+    fn provider_retry_policy_is_optional_and_closed() {
+        assert_eq!(
+            toml::from_str::<ConfigToml>("").unwrap().provider_retry_policy,
+            None
+        );
+        assert_eq!(
+            toml::from_str::<ConfigToml>("provider_retry_policy = 'disabled'")
+                .unwrap()
+                .provider_retry_policy,
+            Some(ProviderRetryPolicy::Disabled)
+        );
+        for invalid in ["'automatic'", "0", "true", "{}"] {
+            assert!(toml::from_str::<ConfigToml>(&format!(
+                "provider_retry_policy = {invalid}"
+            )).is_err());
+        }
+    }
 
     #[test]
     fn forced_chatgpt_workspace_id_accepts_single_string() {

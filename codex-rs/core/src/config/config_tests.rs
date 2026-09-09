@@ -1098,6 +1098,38 @@ region = "us-west-2"
 }
 
 #[tokio::test]
+async fn provider_retry_policy_preserves_selected_provider_identity() {
+    for provider in ["openai", "amazon-bedrock"] {
+        let base = format!("model_provider = '{provider}'");
+        let default = Config::load_from_base_config_with_overrides(
+            toml::from_str(&base).unwrap(),
+            ConfigOverrides::default(),
+            tempdir().unwrap().abs(),
+        )
+        .await
+        .unwrap();
+        let disabled = Config::load_from_base_config_with_overrides(
+            toml::from_str(&format!("{base}\nprovider_retry_policy = 'disabled'")).unwrap(),
+            ConfigOverrides::default(),
+            tempdir().unwrap().abs(),
+        )
+        .await
+        .unwrap();
+        let mut expected = default.model_provider.clone();
+        expected.request_max_retries = Some(0);
+        expected.stream_max_retries = Some(0);
+        assert_eq!(disabled.model_provider, expected);
+        assert_eq!(disabled.model_provider_id, default.model_provider_id);
+        assert_eq!(disabled.model_providers.get(provider), Some(&expected));
+        for (id, descriptor) in &default.model_providers {
+            if id != provider {
+                assert_eq!(disabled.model_providers.get(id), Some(descriptor));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn load_config_applies_amazon_bedrock_transport_overrides() {
     let cfg = toml::from_str::<ConfigToml>(
         r#"
