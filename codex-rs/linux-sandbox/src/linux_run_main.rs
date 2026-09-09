@@ -318,8 +318,7 @@ pub fn run_main() -> ! {
             command_cwd.as_deref(),
             &file_system_sandbox_policy,
             network_sandbox_policy,
-            inner,
-            inner_executable,
+            RetainedInnerCommand { command: inner, executable: inner_executable },
             !no_proc,
             allow_network_for_proxy,
         );
@@ -398,16 +397,21 @@ fn ensure_legacy_landlock_mode_supports_policy(
     }
 }
 
+struct RetainedInnerCommand {
+    command: Vec<String>,
+    executable: crate::inner_executable::InnerExecutable,
+}
+
 fn run_bwrap_with_proc_fallback(
     sandbox_policy_cwd: &Path,
     command_cwd: Option<&Path>,
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     network_sandbox_policy: NetworkSandboxPolicy,
-    inner: Vec<String>,
-    inner_executable: crate::inner_executable::InnerExecutable,
+    inner: RetainedInnerCommand,
     mount_proc: bool,
     allow_network_for_proxy: bool,
 ) -> ! {
+    let RetainedInnerCommand { command: inner, executable: inner_executable } = inner;
     let network_mode = bwrap_network_mode(network_sandbox_policy, allow_network_for_proxy);
     let mut mount_proc = mount_proc;
     let command_cwd = command_cwd.unwrap_or(sandbox_policy_cwd);
