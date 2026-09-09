@@ -46,13 +46,15 @@ os.execve(fd, [sys.argv[1], *sys.argv[2:]], os.environ)
         } else {
             Command::new(executable)
         };
-        let output = command
+        // Like the actual caller, enter the command cwd before invoking the
+        // helper. --command-cwd describes that cwd; it is not a chdir request.
+        let output = command.current_dir(workspace.path())
         .arg("--sandbox-policy-cwd").arg(workspace.path())
         .arg("--command-cwd").arg(workspace.path())
         .arg("--permission-profile").arg(serde_json::to_string(&profile).unwrap())
         .arg("--").arg("/bin/sh").arg("-c")
-        .arg("printf nested-image > allowed; if printf forbidden > \"$1\"; then exit 41; fi; test -f allowed")
-        .arg("qualification").arg(&denied)
+        .arg("test \"$PWD\" = \"$2\" || exit 42; printf nested-image > allowed; if printf forbidden > \"$1\"; then exit 41; fi; test -f allowed")
+        .arg("qualification").arg(&denied).arg(workspace.path())
         .output().unwrap();
         assert!(output.status.success(), "{image_mode}: {output:?}");
         assert_eq!(
