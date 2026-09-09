@@ -19,6 +19,16 @@
 
 ## Protocol
 
+For a bounded provider-observation qualification requiring no internal request
+or stream retries, launch with `-c 'provider_retry_policy="disabled"'` (or set
+`provider_retry_policy = "disabled"` in the enrolled configuration). This
+closed optional policy restricts the selected provider's two retry limits to
+zero without renaming or replacing that provider, its authentication, or its
+capabilities. Omission preserves existing retry settings. It does not prevent
+separate sampling steps within a turn, authorize redispatch after uncertainty,
+or establish provider admission by itself. Built-in provider IDs remain
+reserved; do not override `model_providers.openai` to obtain this restriction.
+
 Similar to [MCP](https://modelcontextprotocol.io/), `codex app-server` supports bidirectional communication using JSON-RPC 2.0 messages (with the `"jsonrpc":"2.0"` header omitted on the wire).
 
 Supported transports:
