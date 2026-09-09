@@ -12,8 +12,10 @@ fn sealed_image_executes_nested_command_and_keeps_write_boundary() {
     let outside = tempfile::tempdir().unwrap();
     let denied = outside.path().join("must-not-exist");
     let profile = PermissionProfile::workspace_write_with(
-        &[], NetworkSandboxPolicy::Restricted,
-        /*exclude_tmpdir_env_var*/ true, /*exclude_slash_tmp*/ true,
+        &[],
+        NetworkSandboxPolicy::Restricted,
+        /*exclude_tmpdir_env_var*/ true,
+        /*exclude_slash_tmp*/ true,
     );
     let output = Command::new("python3")
         .arg("-c")
@@ -37,6 +39,9 @@ os.execve(fd, [sys.argv[1], *sys.argv[2:]], os.environ)
         .arg("qualification").arg(&denied)
         .output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert_eq!(std::fs::read(workspace.path().join("allowed")).unwrap(), b"nested-image");
+    assert_eq!(
+        std::fs::read(workspace.path().join("allowed")).unwrap(),
+        b"nested-image"
+    );
     assert!(!denied.exists());
 }

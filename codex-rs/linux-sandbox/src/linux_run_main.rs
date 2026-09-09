@@ -318,7 +318,10 @@ pub fn run_main() -> ! {
             command_cwd.as_deref(),
             &file_system_sandbox_policy,
             network_sandbox_policy,
-            RetainedInnerCommand { command: inner, executable: inner_executable },
+            RetainedInnerCommand {
+                command: inner,
+                executable: inner_executable,
+            },
             !no_proc,
             allow_network_for_proxy,
         );
@@ -411,7 +414,10 @@ fn run_bwrap_with_proc_fallback(
     mount_proc: bool,
     allow_network_for_proxy: bool,
 ) -> ! {
-    let RetainedInnerCommand { command: inner, executable: inner_executable } = inner;
+    let RetainedInnerCommand {
+        command: inner,
+        executable: inner_executable,
+    } = inner;
     let network_mode = bwrap_network_mode(network_sandbox_policy, allow_network_for_proxy);
     let mut mount_proc = mount_proc;
     let command_cwd = command_cwd.unwrap_or(sandbox_policy_cwd);
@@ -438,7 +444,8 @@ fn run_bwrap_with_proc_fallback(
         options,
     )
     .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
-    inner_executable.bind_into(&mut bwrap_args)
+    inner_executable
+        .bind_into(&mut bwrap_args)
         .unwrap_or_else(|error| panic!("failed to bind retained inner helper image: {error}"));
     apply_inner_command_argv0(&mut bwrap_args.args);
     run_or_exec_bwrap(bwrap_args);
