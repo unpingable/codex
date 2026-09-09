@@ -17,6 +17,8 @@ use codex_windows_sandbox::CODEX_WINDOWS_SANDBOX_ARG1;
 use std::os::unix::fs::symlink;
 use tempfile::TempDir;
 
+mod executable;
+
 const APPLY_PATCH_ARG0: &str = "apply_patch";
 const MISSPELLED_APPLY_PATCH_ARG0: &str = "applypatch";
 #[cfg(unix)]
@@ -225,7 +227,7 @@ where
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
     let path_entry_guard = arg0_dispatch();
-    let current_exe = std::env::current_exe().ok();
+    let current_exe = executable::current_executable().ok();
 
     // Regular invocation. Run the async entry point on a thread with the same
     // stack budget as Tokio workers; `Runtime::block_on` otherwise runs the
@@ -392,7 +394,7 @@ fn prepare_path_entry_for_codex_aliases(
         #[cfg(unix)]
         EXECVE_WRAPPER_ARG0,
     ] {
-        let exe = std::env::current_exe()?;
+        let exe = executable::current_executable()?;
 
         #[cfg(unix)]
         {
@@ -418,7 +420,7 @@ fn prepare_path_entry_for_codex_aliases(
     let updated_path_env_var = path_env_with_entry(path, existing_path);
 
     let paths = Arg0DispatchPaths {
-        codex_self_exe: std::env::current_exe().ok(),
+        codex_self_exe: executable::current_executable().ok(),
         codex_linux_sandbox_exe: {
             #[cfg(target_os = "linux")]
             {
