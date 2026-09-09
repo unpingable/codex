@@ -302,7 +302,10 @@ pub fn run_main() -> ! {
         } else {
             None
         };
+        let inner_executable = crate::inner_executable::InnerExecutable::resolve()
+            .unwrap_or_else(|error| panic!("failed to retain inner helper image: {error}"));
         let inner = build_inner_seccomp_command(InnerSeccompCommandArgs {
+            executable: &inner_executable.path,
             sandbox_policy_cwd: &sandbox_policy_cwd,
             command_cwd: command_cwd.as_deref(),
             permission_profile: &permission_profile,
@@ -316,6 +319,7 @@ pub fn run_main() -> ! {
             &file_system_sandbox_policy,
             network_sandbox_policy,
             inner,
+            inner_executable,
             !no_proc,
             allow_network_for_proxy,
         );
@@ -400,6 +404,7 @@ fn run_bwrap_with_proc_fallback(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     network_sandbox_policy: NetworkSandboxPolicy,
     inner: Vec<String>,
+    inner_executable: crate::inner_executable::InnerExecutable,
     mount_proc: bool,
     allow_network_for_proxy: bool,
 ) -> ! {
@@ -429,6 +434,8 @@ fn run_bwrap_with_proc_fallback(
         options,
     )
     .unwrap_or_else(|err| exit_with_bwrap_build_error(err));
+    inner_executable.bind_into(&mut bwrap_args)
+        .unwrap_or_else(|error| panic!("failed to bind retained inner helper image: {error}"));
     apply_inner_command_argv0(&mut bwrap_args.args);
     run_or_exec_bwrap(bwrap_args);
 }
@@ -1502,6 +1509,7 @@ fn is_proc_mount_failure(stderr: &str) -> bool {
 }
 
 struct InnerSeccompCommandArgs<'a> {
+    executable: &'a Path,
     sandbox_policy_cwd: &'a Path,
     command_cwd: Option<&'a Path>,
     permission_profile: &'a PermissionProfile,
@@ -1513,6 +1521,7 @@ struct InnerSeccompCommandArgs<'a> {
 /// Build the inner command that applies seccomp after bubblewrap.
 fn build_inner_seccomp_command(args: InnerSeccompCommandArgs<'_>) -> Vec<String> {
     let InnerSeccompCommandArgs {
+        executable,
         sandbox_policy_cwd,
         command_cwd,
         permission_profile,
@@ -1520,17 +1529,13 @@ fn build_inner_seccomp_command(args: InnerSeccompCommandArgs<'_>) -> Vec<String>
         proxy_route_spec,
         command,
     } = args;
-    let current_exe = match std::env::current_exe() {
-        Ok(path) => path,
-        Err(err) => panic!("failed to resolve current executable path: {err}"),
-    };
     let permission_profile_json = match serde_json::to_string(permission_profile) {
         Ok(json) => json,
         Err(err) => panic!("failed to serialize permission profile: {err}"),
     };
 
     let mut inner = vec![
-        current_exe.to_string_lossy().to_string(),
+        executable.to_string_lossy().to_string(),
         "--sandbox-policy-cwd".to_string(),
         sandbox_policy_cwd.to_string_lossy().to_string(),
     ];
