@@ -81,6 +81,7 @@ async fn standalone_image_generation_returns_saved_path_hint_to_model() -> Resul
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "Done"),
                 responses::ev_completed("resp-2"),
             ]),
@@ -215,6 +216,7 @@ async fn transparent_image_preserves_output_metadata_and_persisted_history() -> 
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "Done"),
                 responses::ev_completed("resp-2"),
             ]),
@@ -326,6 +328,7 @@ async fn automatic_image_background_preserves_unknown_transparency() -> Result<(
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "Done"),
                 responses::ev_completed("resp-2"),
             ]),
@@ -393,6 +396,7 @@ async fn standalone_image_generation_failure_emits_terminal_item() -> Result<()>
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "I could not generate the image."),
                 responses::ev_completed("resp-2"),
             ]),
@@ -492,6 +496,7 @@ async fn image_generation_usage_limit_preserves_correlated_failure_metadata() ->
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "The image limit was reached."),
                 responses::ev_completed("resp-2"),
             ]),
@@ -720,6 +725,7 @@ generatedImage(result);
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "Done"),
                 responses::ev_completed("resp-2"),
             ]),
@@ -811,6 +817,7 @@ async fn run_image_edit_test(
                 responses::ev_completed("resp-1"),
             ]),
             responses::sse(vec![
+                responses::ev_response_created("resp-2"),
                 responses::ev_assistant_message("msg-1", "Done"),
                 responses::ev_completed("resp-2"),
             ]),

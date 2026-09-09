@@ -418,6 +418,9 @@ pub(crate) fn tool_runtime_trace_event(event: &EventMsg) -> Option<ToolRuntimeTr
         | EventMsg::EnteredReviewMode(_)
         | EventMsg::ExitedReviewMode(_)
         | EventMsg::RawResponseItem(_)
+        | EventMsg::ProviderRequestStarted(_)
+        | EventMsg::RawResponseStarted(_)
+        | EventMsg::ProviderAdmissionRefused(_)
         | EventMsg::RawResponseCompleted(_)
         | EventMsg::ItemStarted(_)
         | EventMsg::ItemCompleted(_)
@@ -441,6 +444,9 @@ pub(crate) fn wrapped_protocol_event_type(event: &EventMsg) -> Option<&'static s
         EventMsg::ThreadRolledBack(_) => Some("thread_rolled_back"),
         EventMsg::Error(_) => Some("error"),
         EventMsg::Warning(_) => Some("warning"),
+        EventMsg::ProviderRequestStarted(_) => Some("provider_request_started"),
+        EventMsg::RawResponseStarted(_) => Some("raw_response_started"),
+        EventMsg::ProviderAdmissionRefused(_) => Some("provider_admission_refused"),
         EventMsg::ShutdownComplete => Some("shutdown_complete"),
         EventMsg::GuardianWarning(_)
         | EventMsg::SafetyBuffering(_)

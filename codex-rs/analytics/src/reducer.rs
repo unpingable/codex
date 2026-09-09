@@ -443,6 +443,7 @@ struct ToolItemKey {
 #[derive(Default)]
 struct ToolResponseState {
     response_ids_by_call_id: HashMap<String, String>,
+    cell_ids_by_parent_call_id: HashMap<String, String>,
     cell_ids_by_child_call_id: HashMap<String, String>,
     pending_tool_events: VecDeque<TrackEventRequest>,
 }
@@ -710,6 +711,17 @@ impl AnalyticsReducer {
                 call_id,
                 cell_id,
             } => {
+                let state = self
+                    .tool_response_states
+                    .entry((thread_id.clone(), turn_id.clone()))
+                    .or_default();
+                if state.cell_ids_by_parent_call_id.contains_key(&call_id)
+                    || state.cell_ids_by_parent_call_id.len() < MAX_TOOL_RESPONSE_ENTRIES
+                {
+                    state
+                        .cell_ids_by_parent_call_id
+                        .insert(call_id.clone(), cell_id.clone());
+                }
                 let cells = self.code_mode_cells.entry(thread_id.clone()).or_default();
                 if cells.contains_key(&cell_id) || cells.len() < MAX_TOOL_RESPONSE_ENTRIES {
                     let originating_response_id = self
@@ -2461,7 +2473,11 @@ fn enrich_tool_response_event(
         return;
     };
     if base.cell_id.is_none() {
-        base.cell_id = state.cell_ids_by_child_call_id.get(&base.item_id).cloned();
+        base.cell_id = state
+            .cell_ids_by_parent_call_id
+            .get(&base.item_id)
+            .or_else(|| state.cell_ids_by_child_call_id.get(&base.item_id))
+            .cloned();
     }
 
     let cell = base

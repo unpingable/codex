@@ -59,6 +59,7 @@ use crate::tools::spec_plan::tool_suggest_enabled;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::turn_timing::record_turn_ttft_metric;
 use crate::util::error_or_panic;
+use chrono::Utc;
 use codex_analytics::AppInvocation;
 use codex_analytics::CompactionPhase;
 use codex_analytics::CompactionReason;
@@ -98,7 +99,11 @@ use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::PlanDeltaEvent;
+use codex_protocol::protocol::ProviderAdmissionRefusalKind;
+use codex_protocol::protocol::ProviderAdmissionRefusedEvent;
+use codex_protocol::protocol::ProviderRequestStartedEvent;
 use codex_protocol::protocol::RawResponseCompletedEvent;
+use codex_protocol::protocol::RawResponseStartedEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
 use codex_protocol::protocol::SafetyBufferingEvent;
@@ -135,6 +140,7 @@ use tracing::instrument;
 use tracing::trace;
 use tracing::trace_span;
 use tracing::warn;
+use uuid::Uuid;
 
 const POST_SAMPLING_TOKEN_ESTIMATE_TARGET: &str = "codex_core::post_sampling_token_estimate";
 
@@ -300,6 +306,9 @@ pub(crate) async fn run_turn(
     // 2. After auto-compact, when model/tool continuation needs to resume before any steer.
 
     let mut next_step_context = Some(first_step_context);
+    let mut sampling_ordinal = 0_u32;
+    let mut provider_request_order = 0_u32;
+    let mut provider_execution_admitted = false;
     loop {
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
@@ -380,6 +389,10 @@ pub(crate) async fn run_turn(
             let responses_metadata = sess
                 .responses_metadata(turn_context.as_ref(), CodexResponsesRequestKind::Turn)
                 .await;
+            let current_sampling_ordinal = sampling_ordinal;
+            sampling_ordinal = sampling_ordinal
+                .checked_add(1)
+                .ok_or_else(|| CodexErr::InvalidRequest("sampling ordinal overflow".to_string()))?;
             run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
@@ -389,6 +402,9 @@ pub(crate) async fn run_turn(
                 &responses_metadata,
                 sampling_request_input,
                 cancellation_token.child_token(),
+                current_sampling_ordinal,
+                &mut provider_request_order,
+                &mut provider_execution_admitted,
             )
             .await
         }
@@ -1341,6 +1357,77 @@ pub(crate) fn build_prompt(
     }
 }
 
+#[derive(Debug, Clone)]
+struct ProviderRequestOccurrence {
+    request_occurrence_id: String,
+    sampling_ordinal: u32,
+    request_order: u32,
+    provider: String,
+    model: String,
+}
+
+impl ProviderRequestOccurrence {
+    fn started_event(&self) -> ProviderRequestStartedEvent {
+        ProviderRequestStartedEvent {
+            request_occurrence_id: self.request_occurrence_id.clone(),
+            sampling_ordinal: self.sampling_ordinal,
+            request_order: self.request_order,
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            started_at_ms: Utc::now().timestamp_millis(),
+        }
+    }
+
+    fn response_started_event(&self, response_id: String) -> RawResponseStartedEvent {
+        RawResponseStartedEvent {
+            request_occurrence_id: self.request_occurrence_id.clone(),
+            sampling_ordinal: self.sampling_ordinal,
+            request_order: self.request_order,
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            response_id,
+            observed_at_ms: Utc::now().timestamp_millis(),
+        }
+    }
+}
+
+async fn maybe_emit_provider_admission_refusal(
+    sess: &Session,
+    turn_context: &TurnContext,
+    request_occurrence: ProviderRequestOccurrence,
+    provider_execution_admitted: bool,
+    response_created: bool,
+    err: &CodexErr,
+) {
+    if provider_execution_admitted
+        || response_created
+        || !matches!(err.details(), CodexErrorDetails::ServerOverloaded)
+    {
+        return;
+    }
+    let retry_after_ms = err
+        .retry_delay()
+        .map(|delay| u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
+    sess.send_event(
+        turn_context,
+        EventMsg::ProviderAdmissionRefused(ProviderAdmissionRefusedEvent {
+            request_occurrence_id: request_occurrence.request_occurrence_id,
+            sampling_ordinal: request_occurrence.sampling_ordinal,
+            request_order: request_occurrence.request_order,
+            provider: request_occurrence.provider,
+            model: request_occurrence.model,
+            response_created: false,
+            will_retry: false,
+            refusal_kind: ProviderAdmissionRefusalKind::ModelAtCapacity,
+            codex_error_info: CodexErrorInfo::ServerOverloaded,
+            retry_after_ms,
+            diagnostic: err.to_string(),
+            observed_at_ms: Utc::now().timestamp_millis(),
+        }),
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(deprecated)]
 #[instrument(level = "trace",
@@ -1360,6 +1447,9 @@ async fn run_sampling_request(
     responses_metadata: &CodexResponsesMetadata,
     input: Vec<ResponseItem>,
     cancellation_token: CancellationToken,
+    sampling_ordinal: u32,
+    provider_request_order: &mut u32,
+    provider_execution_admitted: &mut bool,
 ) -> CodexResult<(SamplingRequestResult, Vec<ResponseItem>)> {
     let turn_context = Arc::clone(&step_context.turn);
     let base_instructions = sess.get_base_instructions().await;
@@ -1399,6 +1489,23 @@ async fn run_sampling_request(
             step_context.as_ref(),
             base_instructions.clone(),
         );
+        let request_order = *provider_request_order;
+        *provider_request_order = provider_request_order.checked_add(1).ok_or_else(|| {
+            CodexErr::InvalidRequest("provider request order overflow".to_string())
+        })?;
+        let request_occurrence = ProviderRequestOccurrence {
+            request_occurrence_id: Uuid::now_v7().to_string(),
+            sampling_ordinal,
+            request_order,
+            provider: turn_context.config.model_provider_id.clone(),
+            model: step_context.settings.model_info.slug.clone(),
+        };
+        sess.send_event(
+            &turn_context,
+            EventMsg::ProviderRequestStarted(request_occurrence.started_event()),
+        )
+        .await;
+        let mut response_created_id = None;
         let err = match try_run_sampling_request(
             tool_runtime.clone(),
             Arc::clone(&sess),
@@ -1409,6 +1516,9 @@ async fn run_sampling_request(
             Arc::clone(&turn_diff_tracker),
             &prompt,
             cancellation_token.child_token(),
+            &request_occurrence,
+            &mut response_created_id,
+            provider_execution_admitted,
         )
         .await
         {
@@ -1436,10 +1546,19 @@ async fn run_sampling_request(
         }
 
         if !err.is_retryable() {
+            maybe_emit_provider_admission_refusal(
+                &sess,
+                &turn_context,
+                request_occurrence,
+                *provider_execution_admitted,
+                response_created_id.is_some(),
+                &err,
+            )
+            .await;
             return Err(err);
         }
 
-        handle_retryable_response_stream_error(
+        let terminal_err = match handle_retryable_response_stream_error(
             &mut retry_state,
             max_retries,
             err,
@@ -1448,8 +1567,24 @@ async fn run_sampling_request(
             &turn_context,
             ResponsesStreamRequest::Sampling,
         )
-        .await?;
-        turn_context.turn_timing_state.record_sampling_retry();
+        .await
+        {
+            Ok(()) => {
+                turn_context.turn_timing_state.record_sampling_retry();
+                continue;
+            }
+            Err(err) => err,
+        };
+        maybe_emit_provider_admission_refusal(
+            &sess,
+            &turn_context,
+            request_occurrence,
+            *provider_execution_admitted,
+            response_created_id.is_some(),
+            &terminal_err,
+        )
+        .await;
+        return Err(terminal_err);
     }
 }
 
@@ -1840,6 +1975,9 @@ pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<(String, Option<
         | EventMsg::EnteredReviewMode(_)
         | EventMsg::ExitedReviewMode(_)
         | EventMsg::RawResponseItem(_)
+        | EventMsg::ProviderRequestStarted(_)
+        | EventMsg::RawResponseStarted(_)
+        | EventMsg::ProviderAdmissionRefused(_)
         | EventMsg::RawResponseCompleted(_)
         | EventMsg::ItemStarted(_)
         | EventMsg::HookStarted(_)
@@ -2200,6 +2338,9 @@ async fn try_run_sampling_request(
     turn_diff_tracker: SharedTurnDiffTracker,
     prompt: &Prompt,
     cancellation_token: CancellationToken,
+    request_occurrence: &ProviderRequestOccurrence,
+    response_created_id: &mut Option<String>,
+    provider_execution_admitted: &mut bool,
 ) -> CodexResult<SamplingRequestResult> {
     let turn_context = Arc::clone(&step_context.turn);
     feedback_tags!(
@@ -2309,7 +2450,23 @@ async fn try_run_sampling_request(
         record_turn_ttft_metric(&turn_context, &event).await;
 
         match event {
-            ResponseEvent::Created => {}
+            ResponseEvent::Created { response_id } => {
+                if response_created_id.is_some() {
+                    break Err(CodexErr::InvalidRequest(
+                        "duplicate response.created for one provider request occurrence"
+                            .to_string(),
+                    ));
+                }
+                *provider_execution_admitted = true;
+                sess.send_event(
+                    &turn_context,
+                    EventMsg::RawResponseStarted(
+                        request_occurrence.response_started_event(response_id.clone()),
+                    ),
+                )
+                .await;
+                *response_created_id = Some(response_id);
+            }
             ResponseEvent::OutputItemDone(mut item) => {
                 assign_missing_streamed_response_item_id(&mut item, active_item.as_ref());
                 if analytics_tool_call_ids.len() < MAX_ANALYTICS_TOOL_CALL_IDS_PER_RESPONSE {
@@ -2559,6 +2716,16 @@ async fn try_run_sampling_request(
                 token_usage,
                 end_turn,
             } => {
+                let Some(created_response_id) = response_created_id.as_ref() else {
+                    break Err(CodexErr::InvalidRequest(
+                        "response.completed preceded response.created".to_string(),
+                    ));
+                };
+                if created_response_id != &response_id {
+                    break Err(CodexErr::InvalidRequest(format!(
+                        "response.completed id {response_id} did not match response.created id {created_response_id}"
+                    )));
+                }
                 sess.services
                     .analytics_events_client
                     .track_code_mode_tool_call(

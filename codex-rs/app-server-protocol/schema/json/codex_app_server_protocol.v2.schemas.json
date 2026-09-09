@@ -13094,6 +13094,166 @@
       ],
       "type": "object"
     },
+    "ProviderAdmissionRefusalKind": {
+      "enum": [
+        "modelAtCapacity"
+      ],
+      "type": "string"
+    },
+    "ProviderAdmissionRefusedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "Internal-only stable terminal refusal before any upstream response was created.",
+      "properties": {
+        "codexErrorInfo": {
+          "enum": [
+            "serverOverloaded"
+          ],
+          "type": "string"
+        },
+        "diagnostic": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "observedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "refusalKind": {
+          "$ref": "#/definitions/ProviderAdmissionRefusalKind"
+        },
+        "requestOccurrenceId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestOrder": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "responseCreated": {
+          "enum": [
+            false
+          ],
+          "type": "boolean"
+        },
+        "retryAfterMs": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "samplingOrdinal": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "threadId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "turnId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "willRetry": {
+          "enum": [
+            false
+          ],
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "codexErrorInfo",
+        "diagnostic",
+        "model",
+        "observedAtMs",
+        "provider",
+        "refusalKind",
+        "requestOccurrenceId",
+        "requestOrder",
+        "responseCreated",
+        "samplingOrdinal",
+        "threadId",
+        "turnId",
+        "willRetry"
+      ],
+      "title": "ProviderAdmissionRefusedNotification",
+      "type": "object"
+    },
+    "ProviderRequestStartedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "Internal-only exact local custody for one provider sampling request occurrence.",
+      "properties": {
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestOccurrenceId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestOrder": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "samplingOrdinal": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "startedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "threadId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "turnId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "provider",
+        "requestOccurrenceId",
+        "requestOrder",
+        "samplingOrdinal",
+        "startedAtMs",
+        "threadId",
+        "turnId"
+      ],
+      "title": "ProviderRequestStartedNotification",
+      "type": "object"
+    },
     "QueuedSubmission": {
       "properties": {
         "clientUserMessageId": {
@@ -13373,6 +13533,70 @@
         "turnId"
       ],
       "title": "RawResponseItemCompletedNotification",
+      "type": "object"
+    },
+    "RawResponseStartedNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "description": "Internal-only first valid upstream `response.created` witness.",
+      "properties": {
+        "model": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "observedAtMs": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "provider": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestOccurrenceId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "requestOrder": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "responseId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "samplingOrdinal": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "threadId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "turnId": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "observedAtMs",
+        "provider",
+        "requestOccurrenceId",
+        "requestOrder",
+        "responseId",
+        "samplingOrdinal",
+        "threadId",
+        "turnId"
+      ],
+      "title": "RawResponseStartedNotification",
       "type": "object"
     },
     "RealtimeConversationVersion": {
@@ -15803,6 +16027,69 @@
             "params"
           ],
           "title": "Item/completedNotification",
+          "type": "object"
+        },
+        {
+          "description": "Internal-only exact local custody for one provider request occurrence.",
+          "properties": {
+            "method": {
+              "enum": [
+                "providerRequest/started"
+              ],
+              "title": "ProviderRequest/startedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ProviderRequestStartedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "ProviderRequest/startedNotification",
+          "type": "object"
+        },
+        {
+          "description": "Internal-only first valid upstream response-created witness.",
+          "properties": {
+            "method": {
+              "enum": [
+                "rawResponse/started"
+              ],
+              "title": "RawResponse/startedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/RawResponseStartedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "RawResponse/startedNotification",
+          "type": "object"
+        },
+        {
+          "description": "Internal-only typed terminal pre-response refusal.",
+          "properties": {
+            "method": {
+              "enum": [
+                "providerAdmission/refused"
+              ],
+              "title": "ProviderAdmission/refusedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/ProviderAdmissionRefusedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "ProviderAdmission/refusedNotification",
           "type": "object"
         },
         {

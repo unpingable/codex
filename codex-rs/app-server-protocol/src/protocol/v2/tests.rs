@@ -5074,3 +5074,100 @@ fn tool_request_user_input_params_default_legacy_missing_is_blocking_to_true() {
         }
     );
 }
+
+#[test]
+fn provider_admission_refusal_is_a_closed_terminal_pre_created_shape() {
+    let value = json!({
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "requestOccurrenceId": "request-1",
+        "samplingOrdinal": 0,
+        "requestOrder": 0,
+        "provider": "mock_provider",
+        "model": "mock-model",
+        "responseCreated": false,
+        "willRetry": false,
+        "refusalKind": "modelAtCapacity",
+        "codexErrorInfo": "serverOverloaded",
+        "retryAfterMs": 1250,
+        "diagnostic": "model at capacity",
+        "observedAtMs": 10,
+    });
+
+    let decoded = serde_json::from_value::<ProviderAdmissionRefusedNotification>(value.clone())
+        .expect("closed stable refusal should deserialize");
+    assert_eq!(
+        serde_json::to_value(decoded).expect("stable refusal should serialize"),
+        value
+    );
+
+    for (field, replacement) in [
+        ("responseCreated", json!(true)),
+        ("willRetry", json!(true)),
+        ("codexErrorInfo", json!("internalServerError")),
+    ] {
+        let mut substituted = value.clone();
+        substituted[field] = replacement;
+        assert!(
+            serde_json::from_value::<ProviderAdmissionRefusedNotification>(substituted).is_err(),
+            "{field} substitution must fail closed"
+        );
+    }
+
+    for (field, replacement) in [
+        ("requestOccurrenceId", json!("")),
+        ("provider", json!("p".repeat(513))),
+        ("model", json!("モデル".repeat(513))),
+        ("diagnostic", json!("界".repeat(4097))),
+    ] {
+        let mut substituted = value.clone();
+        substituted[field] = replacement;
+        assert!(
+            serde_json::from_value::<ProviderAdmissionRefusedNotification>(substituted).is_err(),
+            "{field} bound substitution must fail closed"
+        );
+    }
+
+    let mut maximum = value.clone();
+    maximum["diagnostic"] = json!("界".repeat(4096));
+    serde_json::from_value::<ProviderAdmissionRefusedNotification>(maximum)
+        .expect("4096 Unicode code points should remain admitted");
+
+    let mut extended = value;
+    extended["unrecognized"] = json!(true);
+    assert!(serde_json::from_value::<ProviderAdmissionRefusedNotification>(extended).is_err());
+}
+
+#[test]
+fn provider_admission_positive_witnesses_are_closed() {
+    let mut request = json!({
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "requestOccurrenceId": "request-1",
+        "samplingOrdinal": 0,
+        "requestOrder": 0,
+        "provider": "mock_provider",
+        "model": "mock-model",
+        "startedAtMs": 10,
+    });
+    serde_json::from_value::<ProviderRequestStartedNotification>(request.clone())
+        .expect("closed request occurrence should deserialize");
+    request["unrecognized"] = json!(true);
+    assert!(serde_json::from_value::<ProviderRequestStartedNotification>(request).is_err());
+
+    let mut response = json!({
+        "threadId": "thread-1",
+        "turnId": "turn-1",
+        "requestOccurrenceId": "request-1",
+        "samplingOrdinal": 0,
+        "requestOrder": 0,
+        "provider": "mock_provider",
+        "model": "mock-model",
+        "responseId": "response-1",
+        "observedAtMs": 11,
+    });
+    serde_json::from_value::<RawResponseStartedNotification>(response.clone())
+        .expect("closed response-created witness should deserialize");
+    response["unrecognized"] = json!(true);
+    assert!(serde_json::from_value::<RawResponseStartedNotification>(response).is_err());
+}

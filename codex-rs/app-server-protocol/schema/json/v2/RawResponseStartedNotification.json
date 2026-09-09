@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Internal-only first valid upstream `response.created` witness.",
+  "properties": {
+    "model": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "observedAtMs": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "provider": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "requestOccurrenceId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "requestOrder": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "responseId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "samplingOrdinal": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "threadId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "turnId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "model",
+    "observedAtMs",
+    "provider",
+    "requestOccurrenceId",
+    "requestOrder",
+    "responseId",
+    "samplingOrdinal",
+    "threadId",
+    "turnId"
+  ],
+  "title": "RawResponseStartedNotification",
+  "type": "object"
+}

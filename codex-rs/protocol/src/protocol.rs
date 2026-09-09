@@ -1507,6 +1507,9 @@ pub enum EventMsg {
     ExitedReviewMode(ExitedReviewModeEvent),
 
     RawResponseItem(RawResponseItemEvent),
+    ProviderRequestStarted(ProviderRequestStartedEvent),
+    RawResponseStarted(RawResponseStartedEvent),
+    ProviderAdmissionRefused(ProviderAdmissionRefusedEvent),
     RawResponseCompleted(RawResponseCompletedEvent),
 
     ItemStarted(ItemStartedEvent),
@@ -1878,6 +1881,54 @@ impl CodexErrorInfo {
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct RawResponseItemEvent {
     pub item: ResponseItem,
+}
+
+/// Exact local custody for one provider sampling request occurrence.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, TS, JsonSchema)]
+pub struct ProviderRequestStartedEvent {
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    pub provider: String,
+    pub model: String,
+    pub started_at_ms: i64,
+}
+
+/// First valid upstream `response.created` witness for one sampling request.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, TS, JsonSchema)]
+pub struct RawResponseStartedEvent {
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    pub provider: String,
+    pub model: String,
+    pub response_id: String,
+    pub observed_at_ms: i64,
+}
+
+/// Closed pre-response refusal vocabulary. Other failures remain indeterminate.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ProviderAdmissionRefusalKind {
+    ModelAtCapacity,
+}
+
+/// Stable terminal refusal before any valid upstream `response.created` witness.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, TS, JsonSchema)]
+pub struct ProviderAdmissionRefusedEvent {
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    pub provider: String,
+    pub model: String,
+    pub response_created: bool,
+    pub will_retry: bool,
+    pub refusal_kind: ProviderAdmissionRefusalKind,
+    pub codex_error_info: CodexErrorInfo,
+    pub retry_after_ms: Option<u64>,
+    pub diagnostic: String,
+    pub observed_at_ms: i64,
 }
 
 /// Exact usage reported by one upstream Responses API completion.

@@ -38,7 +38,18 @@ use codex_protocol::protocol::TokenUsageInfo as CoreTokenUsageInfo;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_path_uri::LegacyAppPathString;
 use codex_utils_path_uri::PathUri;
+#[cfg(test)]
+use schemars::r#gen::SchemaGenerator;
+#[cfg(test)]
+use schemars::schema::InstanceType;
+#[cfg(test)]
+use schemars::schema::Schema;
+#[cfg(test)]
+use schemars::schema::SchemaObject;
+#[cfg(test)]
+use schemars::schema::StringValidation;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
@@ -1829,6 +1840,208 @@ pub struct ThreadTokenUsageUpdatedNotification {
     pub thread_id: String,
     pub turn_id: String,
     pub token_usage: ThreadTokenUsage,
+}
+
+/// Internal-only exact local custody for one provider sampling request occurrence.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct ProviderRequestStartedNotification {
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub thread_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub turn_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub provider: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub model: String,
+    pub started_at_ms: i64,
+}
+
+/// Internal-only first valid upstream `response.created` witness.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct RawResponseStartedNotification {
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub thread_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub turn_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub provider: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub model: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub response_id: String,
+    pub observed_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase", export_to = "v2/")]
+pub enum ProviderAdmissionRefusalKind {
+    ModelAtCapacity,
+}
+
+fn deserialize_nonempty_identity<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    let length = value.chars().count();
+    if length == 0 || length > 512 {
+        Err(serde::de::Error::custom(
+            "identity must contain 1 through 512 Unicode code points",
+        ))
+    } else {
+        Ok(value)
+    }
+}
+
+fn deserialize_bounded_diagnostic<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if value.chars().count() > 4096 {
+        Err(serde::de::Error::custom(
+            "diagnostic must contain at most 4096 Unicode code points",
+        ))
+    } else {
+        Ok(value)
+    }
+}
+
+fn deserialize_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = bool::deserialize(deserializer)?;
+    if value {
+        Err(serde::de::Error::custom("value must be false"))
+    } else {
+        Ok(false)
+    }
+}
+
+fn deserialize_server_overloaded<'de, D>(deserializer: D) -> Result<super::CodexErrorInfo, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = super::CodexErrorInfo::deserialize(deserializer)?;
+    if value == super::CodexErrorInfo::ServerOverloaded {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "codexErrorInfo must be serverOverloaded",
+        ))
+    }
+}
+
+#[cfg(test)]
+fn false_schema(_generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = SchemaObject {
+        instance_type: Some(InstanceType::Boolean.into()),
+        ..Default::default()
+    };
+    schema.enum_values = Some(vec![JsonValue::Bool(false)]);
+    Schema::Object(schema)
+}
+
+#[cfg(test)]
+fn server_overloaded_schema(_generator: &mut SchemaGenerator) -> Schema {
+    let mut schema = SchemaObject {
+        instance_type: Some(InstanceType::String.into()),
+        ..Default::default()
+    };
+    schema.enum_values = Some(vec![JsonValue::String("serverOverloaded".to_string())]);
+    Schema::Object(schema)
+}
+
+#[cfg(test)]
+fn nonempty_identity_schema(_generator: &mut SchemaGenerator) -> Schema {
+    Schema::Object(SchemaObject {
+        instance_type: Some(InstanceType::String.into()),
+        string: Some(Box::new(StringValidation {
+            min_length: Some(1),
+            max_length: Some(512),
+            ..Default::default()
+        })),
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+fn bounded_diagnostic_schema(_generator: &mut SchemaGenerator) -> Schema {
+    Schema::Object(SchemaObject {
+        instance_type: Some(InstanceType::String.into()),
+        string: Some(Box::new(StringValidation {
+            max_length: Some(4096),
+            ..Default::default()
+        })),
+        ..Default::default()
+    })
+}
+
+/// Internal-only stable terminal refusal before any upstream response was created.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export_to = "v2/")]
+pub struct ProviderAdmissionRefusedNotification {
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub thread_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub turn_id: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub request_occurrence_id: String,
+    pub sampling_ordinal: u32,
+    pub request_order: u32,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub provider: String,
+    #[serde(deserialize_with = "deserialize_nonempty_identity")]
+    #[schemars(schema_with = "nonempty_identity_schema")]
+    pub model: String,
+    #[serde(deserialize_with = "deserialize_false")]
+    #[schemars(schema_with = "false_schema")]
+    #[ts(type = "false")]
+    pub response_created: bool,
+    #[serde(deserialize_with = "deserialize_false")]
+    #[schemars(schema_with = "false_schema")]
+    #[ts(type = "false")]
+    pub will_retry: bool,
+    pub refusal_kind: ProviderAdmissionRefusalKind,
+    #[serde(deserialize_with = "deserialize_server_overloaded")]
+    #[schemars(schema_with = "server_overloaded_schema")]
+    #[ts(type = r#""serverOverloaded""#)]
+    pub codex_error_info: super::CodexErrorInfo,
+    pub retry_after_ms: Option<u64>,
+    #[serde(deserialize_with = "deserialize_bounded_diagnostic")]
+    #[schemars(schema_with = "bounded_diagnostic_schema")]
+    pub diagnostic: String,
+    pub observed_at_ms: i64,
 }
 
 /// Internal-only notification containing the exact usage from one upstream

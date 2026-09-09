@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "description": "Internal-only exact local custody for one provider sampling request occurrence.",
+  "properties": {
+    "model": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "provider": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "requestOccurrenceId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "requestOrder": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "samplingOrdinal": {
+      "format": "uint32",
+      "minimum": 0.0,
+      "type": "integer"
+    },
+    "startedAtMs": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "threadId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "turnId": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "model",
+    "provider",
+    "requestOccurrenceId",
+    "requestOrder",
+    "samplingOrdinal",
+    "startedAtMs",
+    "threadId",
+    "turnId"
+  ],
+  "title": "ProviderRequestStartedNotification",
+  "type": "object"
+}
