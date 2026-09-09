@@ -346,9 +346,9 @@ impl ResponsesEventError {
     pub fn into_api_error(self) -> ApiError {
         match self {
             Self::Api(error) => error,
-            Self::InvalidCreatedIdentity => ApiError::Stream(
-                "response.created has no bounded nonblank response identity".to_string(),
-            ),
+            Self::InvalidCreatedIdentity => ApiError::InvalidRequest {
+                message: "response.created has no bounded nonblank response identity".to_string(),
+            },
         }
     }
 }

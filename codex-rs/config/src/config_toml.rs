@@ -988,7 +988,9 @@ mod tests {
     #[test]
     fn provider_retry_policy_is_optional_and_closed() {
         assert_eq!(
-            toml::from_str::<ConfigToml>("").unwrap().provider_retry_policy,
+            toml::from_str::<ConfigToml>("")
+                .unwrap()
+                .provider_retry_policy,
             None
         );
         assert_eq!(
@@ -998,9 +1000,10 @@ mod tests {
             Some(ProviderRetryPolicy::Disabled)
         );
         for invalid in ["'automatic'", "0", "true", "{}"] {
-            assert!(toml::from_str::<ConfigToml>(&format!(
-                "provider_retry_policy = {invalid}"
-            )).is_err());
+            assert!(
+                toml::from_str::<ConfigToml>(&format!("provider_retry_policy = {invalid}"))
+                    .is_err()
+            );
         }
     }
 

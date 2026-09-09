@@ -2992,6 +2992,18 @@
       },
       "type": "object"
     },
+    "ProviderRetryPolicy": {
+      "description": "Explicit provider retry restriction independent of provider identity.",
+      "oneOf": [
+        {
+          "description": "Disable request and stream retries without replacing provider identity.",
+          "enum": [
+            "disabled"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "RawMcpServerConfig": {
       "additionalProperties": false,
       "description": "Raw MCP config shape used for deserialization and supported-field JSON Schema generation.\n\nFields that are accepted only to produce targeted validation errors should be skipped in the generated schema.\n\nKeep `TryFrom<RawMcpServerConfig> for McpServerConfig` exhaustively destructuring this struct so new TOML fields cannot be added here without updating the validation/mapping logic that produces [`McpServerConfig`].",
@@ -6422,6 +6434,14 @@
         "$ref": "#/definitions/ProjectConfig"
       },
       "type": "object"
+    },
+    "provider_retry_policy": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ProviderRetryPolicy"
+        }
+      ],
+      "description": "Explicit retry restriction for the selected provider. Omission preserves defaults."
     },
     "realtime": {
       "allOf": [
