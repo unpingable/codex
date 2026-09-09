@@ -19,7 +19,7 @@ pub(crate) fn current_executable() -> std::io::Result<PathBuf> {
         // current_exe resolves a memfd to a non-reopenable "(deleted)" name.
         // A PID-qualified locator keeps child exec tied to the parent's kernel
         // executable inode; /proc/self/exe would instead name the child image.
-        return Ok(locator);
+        Ok(locator)
     }
     #[cfg(not(target_os = "linux"))]
     Ok(executable)

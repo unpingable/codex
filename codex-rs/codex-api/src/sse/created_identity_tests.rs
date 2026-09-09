@@ -20,8 +20,10 @@ async fn malformed_created_identity_cannot_be_overwritten_by_later_outcomes() {
             let stream = format!("data: {first}\n\ndata: {later}\n\n");
             let events = collect_events(&[stream.as_bytes()]).await;
             assert_eq!(events.len(), 1);
-            assert!(matches!(&events[0], Err(ApiError::InvalidRequest { message })
-                if message == "response.created has no bounded nonblank response identity"));
+            assert!(
+                matches!(&events[0], Err(ApiError::InvalidRequest { message })
+                if message == "response.created has no bounded nonblank response identity")
+            );
         }
     }
 }

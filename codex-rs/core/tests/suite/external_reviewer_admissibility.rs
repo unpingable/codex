@@ -124,7 +124,7 @@ fn build_extensions_full(
     }));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_dispatch_review_contributor(external.clone());
-    extensions.apply_patch_prepared_review_contributor(external.clone());
+    extensions.apply_patch_prepared_review_contributor(external);
     extensions.tool_lifecycle_contributor(recorder);
     Arc::new(extensions.build())
 }

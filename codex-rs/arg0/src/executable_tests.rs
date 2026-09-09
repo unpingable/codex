@@ -5,7 +5,10 @@ use std::process::Command;
 
 #[test]
 fn ordinary_executable_keeps_its_path() {
-    assert_eq!(current_executable().unwrap(), std::env::current_exe().unwrap());
+    assert_eq!(
+        current_executable().unwrap(),
+        std::env::current_exe().unwrap()
+    );
 }
 
 #[test]
@@ -37,14 +40,24 @@ fn sealed_child_probe() {
     assert_eq!(std::env::var("CODEX_ARG0_SEALED_PROBE").unwrap(), "1");
     assert!(!std::env::current_exe().unwrap().exists());
     let executable = current_executable().unwrap();
-    assert_eq!(executable, std::path::PathBuf::from(format!("/proc/{}/exe", std::process::id())));
+    assert_eq!(
+        executable,
+        std::path::PathBuf::from(format!("/proc/{}/exe", std::process::id()))
+    );
     let expected = std::fs::metadata("/proc/self/exe").unwrap();
     let observed = std::fs::metadata(&executable).unwrap();
-    assert_eq!((observed.dev(), observed.ino()), (expected.dev(), expected.ino()));
+    assert_eq!(
+        (observed.dev(), observed.ino()),
+        (expected.dev(), expected.ino())
+    );
     let directory = tempfile::tempdir().unwrap();
     let alias = directory.path().join("apply_patch");
     std::os::unix::fs::symlink(executable, &alias).unwrap();
     let output = Command::new(alias).arg("--list").output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8(output.stdout).unwrap().contains("sealed_child_probe"));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("sealed_child_probe")
+    );
 }
