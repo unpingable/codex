@@ -197,6 +197,7 @@ async fn mount_command(server: &MockServer, call_id: &str, command: &str) {
     responses::mount_sse_once(
         server,
         sse(vec![
+            ev_response_created("response-1"),
             responses::ev_function_call(
                 call_id,
                 "exec_command",
@@ -217,6 +218,7 @@ async fn mount_follow_up(server: &MockServer) -> core_test_support::responses::R
     responses::mount_sse_once(
         server,
         sse(vec![
+            ev_response_created("response-2"),
             ev_assistant_message("message-1", "done"),
             ev_completed("response-2"),
         ]),
@@ -518,6 +520,7 @@ async fn prepared_patch_refuse_overrides_generic_continue_for_same_call() -> Res
     responses::mount_sse_once(
         &server,
         sse(vec![
+            ev_response_created("response-1"),
             responses::ev_apply_patch_custom_tool_call("stopped-patch", &patch),
             ev_completed("response-1"),
         ]),
@@ -605,6 +608,7 @@ async fn prepared_patch_continue_preserves_approval_then_add_lands() -> Result<(
     responses::mount_sse_once(
         &server,
         sse(vec![
+            ev_response_created("response-1"),
             responses::ev_apply_patch_custom_tool_call("continued-patch", &patch),
             ev_completed("response-1"),
         ]),
@@ -698,6 +702,7 @@ async fn prepared_patch_indeterminate_and_reviewer_failure_block() -> Result<()>
         responses::mount_sse_once(
             &server,
             sse(vec![
+                ev_response_created("response-1"),
                 responses::ev_apply_patch_custom_tool_call("terminal-patch", &patch),
                 ev_completed("response-1"),
             ]),

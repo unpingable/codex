@@ -332,15 +332,23 @@ fn json_value_as_string(value: &Value) -> Option<String> {
     }
 }
 
+#[cfg(test)]
+#[path = "created_identity_tests.rs"]
+mod created_identity_tests;
+
 #[derive(Debug)]
 pub enum ResponsesEventError {
     Api(ApiError),
+    InvalidCreatedIdentity,
 }
 
 impl ResponsesEventError {
     pub fn into_api_error(self) -> ApiError {
         match self {
             Self::Api(error) => error,
+            Self::InvalidCreatedIdentity => ApiError::Stream(
+                "response.created has no bounded nonblank response identity".to_string(),
+            ),
         }
     }
 }
@@ -406,12 +414,15 @@ pub fn process_responses_event(
                 .as_ref()
                 .and_then(|response| response.get("id"))
                 .and_then(Value::as_str)
-                .filter(|response_id| !response_id.is_empty())
+                .filter(|response_id| {
+                    !response_id.trim().is_empty() && response_id.chars().count() <= 512
+                })
             {
                 return Ok(Some(ResponseEvent::Created {
                     response_id: response_id.to_string(),
                 }));
             }
+            return Err(ResponsesEventError::InvalidCreatedIdentity);
         }
         "response.failed" => {
             if let Some(resp_val) = event.response {
@@ -652,6 +663,12 @@ async fn process_sse_with_treatment(
                 }
             }
             Ok(None) => {}
+            Err(error @ ResponsesEventError::InvalidCreatedIdentity) => {
+                // A malformed admission observation is terminal uncertainty.
+                // Later completion/overload must not overwrite this discrepancy.
+                let _ = tx_event.send(Err(error.into_api_error())).await;
+                return;
+            }
             Err(error) => {
                 response_error = Some(error.into_api_error());
             }
@@ -744,7 +761,7 @@ mod tests {
     use tokio_test::io::Builder as IoBuilder;
     use tokio_util::io::ReaderStream;
 
-    async fn collect_events(chunks: &[&[u8]]) -> Vec<Result<ResponseEvent, ApiError>> {
+    pub(super) async fn collect_events(chunks: &[&[u8]]) -> Vec<Result<ResponseEvent, ApiError>> {
         let mut builder = IoBuilder::new();
         for chunk in chunks {
             builder.read(chunk);
@@ -1290,18 +1307,6 @@ mod tests {
                 event: json!({"type": "response.created", "response": {"id": "created-1"}}),
                 expect_first: is_created,
                 expected_len: 2,
-            },
-            TestCase {
-                name: "created_missing_identity",
-                event: json!({"type": "response.created", "response": {}}),
-                expect_first: is_completed,
-                expected_len: 1,
-            },
-            TestCase {
-                name: "created_empty_identity",
-                event: json!({"type": "response.created", "response": {"id": ""}}),
-                expect_first: is_completed,
-                expected_len: 1,
             },
             TestCase {
                 name: "output_item.done",

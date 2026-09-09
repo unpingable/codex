@@ -222,6 +222,7 @@ async fn mount_follow_up(server: &MockServer) -> core_test_support::responses::R
     responses::mount_sse_once(
         server,
         sse(vec![
+            responses::ev_response_created("response-2"),
             ev_assistant_message("message-1", "done"),
             ev_completed("response-2"),
         ]),
@@ -262,6 +263,7 @@ async fn mount_exec(server: &MockServer, call_id: &str, command: &str) {
     responses::mount_sse_once(
         server,
         sse(vec![
+            responses::ev_response_created("response-1"),
             responses::ev_function_call(
                 call_id,
                 "exec_command",
@@ -696,6 +698,7 @@ async fn mount_patch(server: &MockServer, call_id: &str, patch: &str) {
     responses::mount_sse_once(
         server,
         sse(vec![
+            responses::ev_response_created("response-1"),
             responses::ev_apply_patch_custom_tool_call(call_id, patch),
             ev_completed("response-1"),
         ]),

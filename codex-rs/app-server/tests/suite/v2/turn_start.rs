@@ -1350,6 +1350,58 @@ async fn turn_start_refuses_duplicate_response_created_identity() -> Result<()> 
 }
 
 #[tokio::test]
+async fn turn_start_malformed_created_then_overload_never_claims_nonadmission() -> Result<()> {
+    for identity in [json!({}), json!({"id": ""}), json!({"id": "   "})] {
+        let methods = run_provider_admission_protocol_fixture(vec![
+            json!({"type": "response.created", "response": identity}),
+            json!({"type": "response.failed", "response": {
+                "error": {"code": "server_is_overloaded"}
+            }}),
+        ])
+        .await?;
+        assert!(
+            methods
+                .iter()
+                .any(|method| method == "providerRequest/started")
+        );
+        assert!(
+            !methods
+                .iter()
+                .any(|method| method == "providerAdmission/refused")
+        );
+        assert!(!methods.iter().any(|method| method == "rawResponse/started"));
+        assert!(
+            !methods
+                .iter()
+                .any(|method| method == "rawResponse/completed")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_start_malformed_created_then_valid_identity_remains_indeterminate() -> Result<()> {
+    let methods = run_provider_admission_protocol_fixture(vec![
+        json!({"type": "response.created", "response": {}}),
+        responses::ev_response_created("later-valid"),
+        responses::ev_completed("later-valid"),
+    ])
+    .await?;
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "providerAdmission/refused")
+    );
+    assert!(!methods.iter().any(|method| method == "rawResponse/started"));
+    assert!(
+        !methods
+            .iter()
+            .any(|method| method == "rawResponse/completed")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn turn_start_keeps_pre_created_stream_close_indeterminate() -> Result<()> {
     let methods = run_provider_admission_protocol_fixture(Vec::new()).await?;
 
