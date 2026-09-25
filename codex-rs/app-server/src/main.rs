@@ -17,8 +17,33 @@ use std::path::PathBuf;
 const MANAGED_CONFIG_PATH_ENV_VAR: &str = "CODEX_APP_SERVER_MANAGED_CONFIG_PATH";
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
 
+/// Full source commit baked in by the release builder through
+/// `CODEX_BUILD_SOURCE_COMMIT`; ordinary builds report `unknown`.
+const BUILD_SOURCE_COMMIT: Option<&str> = option_env!("CODEX_BUILD_SOURCE_COMMIT");
+/// This identity-only change sits directly on the Constellation-pinned
+/// transport revision; nothing else differs from it.
+const IDENTITY_PATCH_BASE: &str = "97b0acd5ce2ccb3c87a763606696c35a450947f6";
+
+static VERSION_LINE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "{} (source {})",
+        env!("CARGO_PKG_VERSION"),
+        BUILD_SOURCE_COMMIT.unwrap_or("unknown")
+    )
+});
+
+fn build_info() -> serde_json::Value {
+    serde_json::json!({
+        "component": "codex-app-server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "source_commit": BUILD_SOURCE_COMMIT.unwrap_or("unknown"),
+        "identity_patch_base": IDENTITY_PATCH_BASE,
+        "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+    })
+}
+
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(version = VERSION_LINE.as_str())]
 struct AppServerArgs {
     #[command(flatten)]
     config_overrides: CliConfigOverrides,
@@ -63,6 +88,13 @@ struct AppServerArgs {
 }
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from("--build-info")])
+    {
+        println!("{}", build_info());
+        return Ok(());
+    }
     let remote_control_disabled = codex_app_server::take_remote_control_disabled_env();
     arg0_dispatch_or_else(move |arg0_paths: Arg0DispatchPaths| async move {
         let AppServerArgs {
